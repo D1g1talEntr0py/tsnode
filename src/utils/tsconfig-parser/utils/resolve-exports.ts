@@ -18,6 +18,7 @@ const isInteger = /^\d+$/;
 const disallowedPathSegments = /^(?:\.{1,2}|node_modules)$/i;
 const pathSeparator = /\/|\\/;
 const hasProtocolPattern = /^\w+:/;
+const isDisallowedPathSegment = (segment: string) => disallowedPathSegments.test(segment);
 
 const createError = (code: string, message: string): Error & { code: string } => Object.assign(new Error(`[${code}]: ${message}`), { code });
 
@@ -74,7 +75,7 @@ const resolveConditions = (pathConditions: PathConditions | null | undefined, co
 	if (typeof pathConditions === 'string') {
 		const [ firstSegment, ...pathSegments ] = pathConditions.split(pathSeparator);
 
-		if (firstSegment === '..' || pathSegments.some((segment) => disallowedPathSegments.test(segment))) {
+		if (firstSegment === '..' || pathSegments.some(isDisallowedPathSegment)) {
 			throw createError(ERR_INVALID_PACKAGE_TARGET, `Invalid "exports" target "${pathConditions}" defined in the package config`);
 		}
 

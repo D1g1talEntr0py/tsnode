@@ -33,7 +33,7 @@ const extractTypeDeclaration = (source: string, name: string) => {
 };
 
 const buildTypeDeclarations = (sharedTypesDeclaration: string, exportedTypeNames: string[]) => {
-	const allTypeNames = Array.from(sharedTypesDeclaration.matchAll(/^(?:export )?type ([A-Za-z0-9_]+)(?:<[^\n]+>)? = /gm)).map(([, typeName]) => typeName!);
+	const allTypeNames = Array.from(sharedTypesDeclaration.matchAll(/^(?:export )?type ([A-Za-z0-9_]+)(?:<[^\n]+>)? = /gm), ([, typeName]) => typeName!);
 	const declarationByTypeName = new Map(allTypeNames.map(typeName => [typeName, extractTypeDeclaration(sharedTypesDeclaration, typeName)]));
 	const exportedTypeNameSet = new Set(exportedTypeNames);
 	const includedTypeNameSet = new Set<string>();

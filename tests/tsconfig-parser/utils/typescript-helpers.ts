@@ -47,7 +47,7 @@ const parseTscResolve = async (
 	);
 	const resolveAttempts = resolveLog.matchAll(resolveAttemptPattern);
 
-	return Array.from(resolveAttempts).map((
+	return Array.from(resolveAttempts, (
 		[, type, filePath]
 	) => ({
 		type: type!,

@@ -7,12 +7,21 @@ import { resolveExtendsPath } from './resolve-extends-path';
 import { getTypeScriptSemantics, type TypeScriptSemanticsConfiguration } from '../utils/typescript-semantics';
 import type { CompilerOptions, TypeScriptConfig, TypeScriptOptions, Cache, ParseTsconfigOptions } from '../types';
 
+type WithImplicitBaseUrl = CompilerOptions & {
+	[implicitBaseUrlSymbol]: string;
+};
+
 const pathRelative = (from: string, to: string) => normalizeRelativePath(path.relative(from, to));
 
 const filesProperties = [
 	'files',
 	'include',
 	'exclude'
+] as const;
+
+const outputFields = [
+	'outDir',
+	'declarationDir'
 ] as const;
 
 const outputFileFields = [
@@ -47,10 +56,13 @@ const prefixPattern = (fromDirectoryPath: string, extendsDirectoryPath: string, 
 	return relativeDir ? toPosixPath(`${relativeDir}/${pattern.startsWith('./') ? pattern.slice(2) : pattern}`) : pattern;
 };
 
-const copyConfig = (config: TypeScriptOptions): TypeScriptOptions => {
+const copyConfig = <T extends TypeScriptOptions>(config: T) => {
 	const copy = { ...config };
+
 	if (config.compilerOptions) { copy.compilerOptions = { ...config.compilerOptions } }
+
 	if (config.watchOptions) { copy.watchOptions = { ...config.watchOptions } }
+
 	return copy;
 };
 
@@ -119,11 +131,6 @@ const resolveExtends = (extendsPath: string, fromDirectoryPath: string, circular
 	return extendsConfig;
 };
 
-const outputFields = [
-	'outDir',
-	'declarationDir'
-] as const;
-
 /**
  * The default `exclude` comes from the effective `outDir` and `declarationDir`,
  * so it can only be derived after `extends` is merged. Deriving it in an
@@ -138,6 +145,7 @@ const outputFields = [
  */
 const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConfiguration, cache?: Cache, circularExtendsTracker = new Set<string>(), isExtendedConfig = false, parsedConfigs = new Map<string, TypeScriptOptions>()): TypeScriptOptions => {
 	const parsed = parsedConfigs.get(tsconfigPath);
+
 	if (parsed) { return copyConfig(parsed) }
 
 	let config: TypeScriptConfig;
@@ -152,9 +160,6 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 	if (config.compilerOptions) {
 		const { compilerOptions } = config;
 		if (compilerOptions.paths && (!compilerOptions.baseUrl || !semantics.baseUrlResolution)) {
-			type WithImplicitBaseUrl = CompilerOptions & {
-				[implicitBaseUrlSymbol]: string;
-			};
 			(compilerOptions as WithImplicitBaseUrl)[implicitBaseUrlSymbol] = directoryPath;
 		}
 	}
@@ -169,7 +174,6 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 			const merged = {
 				...extendsConfig,
 				...config,
-
 				compilerOptions: {
 					...extendsConfig.compilerOptions,
 					...config.compilerOptions
@@ -205,7 +209,7 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 		for (const property of [ 'rootDirs', 'typeRoots' ] as const) {
 			const unresolvedPaths = compilerOptions[property];
 			if (unresolvedPaths) {
-				compilerOptions[property] = unresolvedPaths.map(unresolvedPath => (unresolvedPath.startsWith(configDirPlaceholder) ? unresolvedPath : pathRelative(directoryPath, path.resolve(directoryPath, unresolvedPath))));
+				compilerOptions[property] = unresolvedPaths.map((unresolvedPath) => (unresolvedPath.startsWith(configDirPlaceholder) ? unresolvedPath : pathRelative(directoryPath, path.resolve(directoryPath, unresolvedPath))));
 			}
 		}
 
@@ -214,66 +218,40 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 
 			// tsc derives the default exclude from the resolved absolute output paths
 			if (outputPaths.length > 0) {
-				config.exclude = outputPaths.map(outputPath => toPosixPath(path.resolve(directoryPath, interpolateConfigDir(outputPath, directoryPath) ?? outputPath)));
+				config.exclude = outputPaths.map((outputPath) => toPosixPath(path.resolve(directoryPath, interpolateConfigDir(outputPath, directoryPath) ?? outputPath)));
 			}
 		}
 	} else {
 		config.compilerOptions = {};
 	}
 
-	if (config.include) {
-		config.include = config.include.map(toPosixPath);
-	}
+	if (config.include) { config.include = config.include.map(toPosixPath) }
 
-	if (config.files) {
-		config.files = config.files.map(file => (
-			file.startsWith(configDirPlaceholder)
-				? file
-				: normalizeRelativePath(file)
-		));
-	}
+	if (config.files) { config.files = config.files.map((file) => file.startsWith(configDirPlaceholder) ? file : normalizeRelativePath(file)) }
 
 	if (config.watchOptions) {
 		const { watchOptions } = config;
 
 		if (watchOptions.excludeDirectories) {
-			watchOptions.excludeDirectories = watchOptions.excludeDirectories.map(
-				excludePath => toPosixPath(path.resolve(directoryPath, excludePath))
-			);
+			watchOptions.excludeDirectories = watchOptions.excludeDirectories.map((excludePath) => toPosixPath(path.resolve(directoryPath, excludePath)));
 		}
 
-		if (watchOptions.excludeFiles) {
-			watchOptions.excludeFiles = watchOptions.excludeFiles.map(
-				excludePath => toPosixPath(path.resolve(directoryPath, excludePath))
-			);
-		}
+		if (watchOptions.excludeFiles) { watchOptions.excludeFiles = watchOptions.excludeFiles.map((excludePath) => toPosixPath(path.resolve(directoryPath, excludePath))) }
 
-		if (watchOptions.watchFile) {
-			watchOptions.watchFile = watchOptions.watchFile.toLowerCase();
-		}
+		if (watchOptions.watchFile) { watchOptions.watchFile = watchOptions.watchFile.toLowerCase() }
 
-		if (watchOptions.watchDirectory) {
-			watchOptions.watchDirectory = watchOptions.watchDirectory.toLowerCase();
-		}
+		if (watchOptions.watchDirectory) { watchOptions.watchDirectory = watchOptions.watchDirectory.toLowerCase() }
 
-		if (watchOptions.fallbackPolling) {
-			watchOptions.fallbackPolling = watchOptions.fallbackPolling.toLowerCase();
-		}
+		if (watchOptions.fallbackPolling) { watchOptions.fallbackPolling = watchOptions.fallbackPolling.toLowerCase()  }
 	}
 
 	if (isExtendedConfig) { parsedConfigs.set(tsconfigPath, copyConfig(config)) }
+
 	return config;
 };
 
-const interpolateConfigDir = (
-	filePath: string,
-	configDir: string
-) => {
-	if (filePath.startsWith(configDirPlaceholder)) {
-		return toPosixPath(path.join(configDir, filePath.slice(configDirPlaceholder.length)));
-	}
-
-	return undefined;
+const interpolateConfigDir = (filePath: string, configDir: string) => {
+	return filePath.startsWith(configDirPlaceholder) ? toPosixPath(path.join(configDir, filePath.slice(configDirPlaceholder.length))) : undefined;
 };
 
 /**
@@ -300,9 +278,7 @@ const normalizeCompilerOptions = (compilerOptions: CompilerOptions, semantics: T
 		// Lower case
 		compilerOptions.target = target;
 
-		if (semantics.removedTargets.includes(target)) {
-			delete compilerOptions.target;
-		}
+		if (semantics.removedTargets.includes(target)) { delete compilerOptions.target }
 	}
 
 	if (compilerOptions.module) {
@@ -312,40 +288,26 @@ const normalizeCompilerOptions = (compilerOptions: CompilerOptions, semantics: T
 
 		compilerOptions.module = module;
 
-		if (semantics.removedModules.includes(module)) {
-			delete compilerOptions.module;
-		}
+		if (semantics.removedModules.includes(module)) { delete compilerOptions.module }
 	}
 
 	if (compilerOptions.moduleResolution) {
 		let moduleResolution = compilerOptions.moduleResolution.toLowerCase();
 
-		if (moduleResolution === 'node' || moduleResolution === 'node10') {
-			moduleResolution = semantics.node10ModuleResolution;
-		}
+		if (moduleResolution === 'node' || moduleResolution === 'node10') { moduleResolution = semantics.node10ModuleResolution }
 
 		compilerOptions.moduleResolution = moduleResolution;
 	}
 
-	if (compilerOptions.jsx) {
-		compilerOptions.jsx = compilerOptions.jsx.toLowerCase() as NonNullable<CompilerOptions['jsx']>;
-	}
+	if (compilerOptions.jsx) { compilerOptions.jsx = compilerOptions.jsx.toLowerCase() as NonNullable<CompilerOptions['jsx']> }
 
-	if (compilerOptions.moduleDetection) {
-		compilerOptions.moduleDetection = compilerOptions.moduleDetection.toLowerCase();
-	}
+	if (compilerOptions.moduleDetection) { compilerOptions.moduleDetection = compilerOptions.moduleDetection.toLowerCase() }
 
-	if (compilerOptions.importsNotUsedAsValues) {
-		compilerOptions.importsNotUsedAsValues = compilerOptions.importsNotUsedAsValues.toLowerCase() as NonNullable<CompilerOptions['importsNotUsedAsValues']>;
-	}
+	if (compilerOptions.importsNotUsedAsValues) { compilerOptions.importsNotUsedAsValues = compilerOptions.importsNotUsedAsValues.toLowerCase() as NonNullable<CompilerOptions['importsNotUsedAsValues']> }
 
-	if (compilerOptions.newLine) {
-		compilerOptions.newLine = compilerOptions.newLine.toLowerCase();
-	}
+	if (compilerOptions.newLine) { compilerOptions.newLine = compilerOptions.newLine.toLowerCase() }
 
-	if (compilerOptions.lib) {
-		compilerOptions.lib = compilerOptions.lib.map((library) => library.toLowerCase());
-	}
+	if (compilerOptions.lib) { compilerOptions.lib = compilerOptions.lib.map((library) => library.toLowerCase()) }
 };
 
 /**
@@ -362,9 +324,16 @@ export const parseTsconfig = (tsconfigPath: string,	{ cache = new Map(), typeScr
 	const resolvedTsconfigPath = path.resolve(tsconfigPath);
 	const config = _parseTsconfig(resolvedTsconfigPath, semantics, cache);
 	const configDir = path.dirname(resolvedTsconfigPath);
-
+	const pathMapper = (filePath: string) => interpolateConfigDir(filePath, configDir) ?? filePath;
 	const { compilerOptions } = config;
+
 	if (compilerOptions) {
+		const relativePathMapper = (v: string) => {
+			const resolvedPath = interpolateConfigDir(v, configDir);
+
+			return resolvedPath ? pathRelative(configDir, resolvedPath) : normalizeRelativePath(v);
+		};
+
 		for (const property of compilerFieldsWithConfigDir) {
 			const value = compilerOptions[property];
 			if (value) {
@@ -375,19 +344,13 @@ export const parseTsconfig = (tsconfigPath: string,	{ cache = new Map(), typeScr
 
 		for (const property of [ 'rootDirs', 'typeRoots' ] as const) {
 			const value = compilerOptions[property];
-			if (value) {
-				compilerOptions[property] = value.map((v) => {
-					const resolvedPath = interpolateConfigDir(v, configDir);
-
-					return resolvedPath ? pathRelative(configDir, resolvedPath) : normalizeRelativePath(v);
-				});
-			}
+			if (value) { compilerOptions[property] = value.map(relativePathMapper) }
 		}
 
 		const { paths } = compilerOptions;
 		if (paths) {
 			for (const [ name, substitutions ] of Object.entries(paths)) {
-				paths[name] = substitutions.map((filePath) => interpolateConfigDir(filePath, configDir) ?? filePath);
+				paths[name] = substitutions.map(pathMapper);
 			}
 		}
 
@@ -396,9 +359,7 @@ export const parseTsconfig = (tsconfigPath: string,	{ cache = new Map(), typeScr
 
 	for (const property of filesProperties) {
 		const value = config[property];
-		if (value) {
-			config[property] = value.map((filePath) => interpolateConfigDir(filePath, configDir) ?? filePath);
-		}
+		if (value !== undefined) { config[property] = value.map(pathMapper) }
 	}
 
 	return config;
