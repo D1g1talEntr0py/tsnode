@@ -20,6 +20,18 @@ describe('benchmark stats helpers', () => {
 		expect(percentile([30, 10, 20], 50)).toBe(20);
 	});
 
+	test('percentiles preserve sample order and use numeric nearest-rank ordering', () => {
+		const values = [100, 2, 10, 2];
+		Object.freeze(values);
+
+		expect(percentile(values, 0)).toBe(2);
+		expect(percentile(values, 50)).toBe(2);
+		expect(percentile(values, 75)).toBe(10);
+		expect(percentile(values, 100)).toBe(100);
+		expect(median(values)).toBe(2);
+		expect(values).toEqual([100, 2, 10, 2]);
+	});
+
 	test('percentile validates its range', () => {
 		expect(() => percentile([1], -1)).toThrow();
 		expect(() => percentile([1], 101)).toThrow();

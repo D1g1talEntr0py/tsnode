@@ -221,22 +221,12 @@ function renderTables() {
 		}
 		out(`\n## ${scenario.name} — ${scenario.description}`);
 
-		const byNode = new Map<string, Row[]>();
-		for (const row of scenarioRows) {
-			const list = byNode.get(row.nodeVersion) ?? [];
-			list.push(row);
-			byNode.set(row.nodeVersion, list);
-		}
+		const byNode = Map.groupBy(scenarioRows, row => row.nodeVersion);
 
 		for (const [nodeVersion, nodeRows] of byNode) {
 			if (scale) {
 				out(`Node ${nodeVersion} — scale ${scaleCounts.join('/')}:`);
-				const byImpl = new Map<string, Row[]>();
-				for (const row of nodeRows) {
-					const list = byImpl.get(row.impl) ?? [];
-					list.push(row);
-					byImpl.set(row.impl, list);
-				}
+				const byImpl = Map.groupBy(nodeRows, row => row.impl);
 				for (const [impl, implRows] of byImpl) {
 					const points = implRows.map(row => ({
 						x: row.moduleCount,
@@ -244,8 +234,7 @@ function renderTables() {
 					}));
 					const { slope, intercept } = linearFit(points);
 					const detail = points
-						.slice()
-						.sort((a, b) => a.x - b.x)
+						.toSorted((a, b) => a.x - b.x)
 						.map(point => `${point.x}→${point.y.toFixed(0)}ms`)
 						.join(' ');
 					out(`  ${impl.padEnd(20)} ${(slope * 1000).toFixed(1)}µs/module  +${intercept.toFixed(0)}ms fixed   [${detail}]`);

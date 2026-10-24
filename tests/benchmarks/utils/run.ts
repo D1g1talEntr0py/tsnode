@@ -24,7 +24,7 @@ type BenchLine = {
 };
 
 const parseBenchLine = (stdout: string): BenchLine | undefined => {
-	const line = stdout.split('\n').reverse().find(
+	const line = stdout.split('\n').findLast(
 		candidate => candidate.startsWith('__BENCH__'),
 	);
 	if (!line) {

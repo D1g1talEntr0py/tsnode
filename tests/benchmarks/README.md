@@ -70,3 +70,17 @@ Bash's built-in `time` and `TIMEFORMAT` do not support a `%M` peak-memory field.
 ## Reproducibility
 
 Runner caches are isolated under a disposable temporary directory and reset before each cell's warmup to avoid stale-file and cross-runner skew. Cold runs clear that sandbox before every measurement while preserving Node's compile cache.
+
+## Callback allocation workloads
+
+```sh
+pnpm exec node --import ./tests/utils/source-resolve-hook.ts tests/benchmarks/callbacks.ts
+```
+
+This focused suite measures IPC framing/completion, initialization of 100 TypeScript 7 exact path aliases, package exports resolution, and warm default/custom transforms directly against the source. The IPC socket retains write callbacks until each 128-frame batch completes; it does not perform network I/O or measure OS socket throughput. Socket ref/unref are stubbed because an unconnected socket otherwise accumulates connect listeners.
+
+Mitata's allocation statistics apply to these in-process workloads, not child-process peak RSS. Shared callbacks can reduce allocation without materially changing elapsed time; use the startup harness above to check end-to-end effects. Compare runs on the same Node version without concurrent benchmarks.
+
+## Hoisted versus inline helpers
+
+`pnpm benchmark:hooks` exercises direct TypeScript resolution, JavaScript resolution, namespaced resolution, and load hooks. Use these workloads when changing helper boundaries in the loader or resolver, then check startup time and child RSS with the main harness. Small helpers may already be inlined by V8; removing a helper or a temporary tuple is not inherently faster. Confirm small differences with repeated, interleaved before/after measurements.

@@ -17,7 +17,7 @@ export const percentile = (values: number[], p: number) => {
 	if (values.length === 0) { throw new Error('Cannot calculate percentile of empty array') }
 	if (p < 0 || p > 100) { throw new Error(`Invalid percentile: ${p}`) }
 
-	const sorted = values.slice().sort((a, b) => a - b);
+	const sorted = values.toSorted((a, b) => a - b);
 	const rank = Math.ceil((p / 100) * sorted.length) - 1;
 	return sorted[Math.min(Math.max(rank, 0), sorted.length - 1)];
 };
