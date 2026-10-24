@@ -36,11 +36,10 @@ const relaySignals = (childProcess: ChildProcess, ipcSocket: Server) => {
 	 * @returns Promise<NodeJS.Signals | undefined> undefined if the child doesn't respond in time
 	 */
 	const waitForSignalFromChild = () => {
-		const signalWaitPromise = new Promise<NodeJS.Signals | undefined>((resolve) => {
-			// Small timeout keeps Ctrl+C responsive when the child is hung.
-			setTimeout(() => resolve(undefined), 30);
-			waitForSignal = resolve;
-		});
+		const { promise: signalWaitPromise, resolve } = Promise.withResolvers<NodeJS.Signals | undefined>();
+		// Small timeout keeps Ctrl+C responsive when the child is hung.
+		setTimeout(() => resolve(undefined), 30);
+		waitForSignal = resolve;
 
 		signalWaitPromise.then(() => waitForSignal = undefined, noop);
 
