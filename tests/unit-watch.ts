@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { WatchrStats, type WatchrEventHandler, type WatchrOptions } from '@d1g1tal/watchr';
+import { WatchrStats, type WatchrErrorHandler, type WatchrEventHandler, type WatchrOptions } from '@d1g1tal/watchr';
 
 type ChildExitListener = (exitCode: number | null) => void;
 
@@ -43,10 +43,24 @@ const mocks = vi.hoisted(() => {
 	const runMock = vi.fn((): ChildProcess => createChildProcess());
 
 	const watchers: WatchrMock[] = [];
+	let constructorError: Error | undefined;
 
 	class WatchrMock {
-		close = vi.fn(() => { closeMock() });
+		closed: Promise<void>;
+		#resolveClosed: () => void = () => {};
+		#isClosed = false;
+		close = vi.fn(() => {
+			if (this.#isClosed) { return }
+			this.#isClosed = true;
+			closeMock();
+			this.#resolveClosed();
+		});
+		[Symbol.dispose]() { this.close() }
 		constructor(readonly targets: string | string[], readonly options: WatchrOptions) {
+			const closed = Promise.withResolvers<void>();
+			this.closed = closed.promise;
+			this.#resolveClosed = closed.resolve;
+			if (constructorError !== undefined) { throw constructorError }
 			watchers.push(this);
 		}
 
@@ -75,9 +89,11 @@ const mocks = vi.hoisted(() => {
 		createChildProcess,
 		createIpcServerMock,
 		getDataListener: () => dataListener,
-		getWatchEventHandler: () => watchers[0]!.options.handlers!.all as WatchrEventHandler<'all'>,
+		getWatchEventHandler: () => watchers[0]!.options.handlers!.all as WatchrEventHandler,
+		setConstructorError: (error: Error | undefined) => { constructorError = error },
 		reset: () => {
 			watchers.length = 0;
+			constructorError = undefined;
 			closeMock.mockClear();
 			startMock.mockReset().mockResolvedValue(undefined);
 			closeIpcServerMock.mockClear();
@@ -102,17 +118,31 @@ vi.mock('../src/utils/ipc/server', () => ({
 	closeIpcServer: mocks.closeIpcServerMock,
 }));
 
-import { runWatchCommand, terminateProcess } from '../src/watch/index';
+import { runWatchCommand, terminateProcess } from '../src/watch';
 
 const changeEvent = () => ({ type: 'change', path: 'entry.ts', stats: WatchrStats.synthetic(false), initial: false } as const);
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe('watch command', () => {
 	let stdinDataHandler: (() => void) | undefined;
+	let activeWatch: Promise<void> | undefined;
+	let activeWatchSettled = false;
 	const signalHandlers = new Map<string | symbol, (...args: unknown[]) => void>();
+	const startWatchCommand = async (args = [ 'entry.ts' ]) => {
+		activeWatchSettled = false;
+		activeWatch = runWatchCommand(args);
+		void activeWatch.then(() => { activeWatchSettled = true }, () => { activeWatchSettled = true });
+		await vi.waitFor(() => expect(stdinDataHandler).toBeTypeOf('function'));
+	};
+	const waitForWatchCommand = async () => {
+		await activeWatch;
+		activeWatch = undefined;
+	};
 
 	beforeEach(() => {
 		mocks.reset();
+		activeWatch = undefined;
+		activeWatchSettled = false;
 		vi.spyOn(process, 'on').mockImplementation((event, listener) => {
 			signalHandlers.set(event, listener);
 			return process;
@@ -127,7 +157,12 @@ describe('watch command', () => {
 		});
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		if (activeWatch && !activeWatchSettled) {
+			signalHandlers.get('SIGINT')!('SIGINT');
+			await activeWatch;
+		}
+		activeWatch = undefined;
 		signalHandlers.clear();
 		vi.useRealTimers();
 		process.exitCode = 0;
@@ -135,15 +170,39 @@ describe('watch command', () => {
 		vi.restoreAllMocks();
 	});
 
+	test('constructs watcher before creating IPC server', async () => {
+		mocks.setConstructorError(new Error('invalid watcher configuration'));
+
+		await expect(runWatchCommand([ 'entry.ts' ])).rejects.toThrow('invalid watcher configuration');
+
+		expect(mocks.watchers).toHaveLength(0);
+		expect(mocks.createIpcServerMock).not.toHaveBeenCalled();
+	});
+
+	test('closes the idle watcher when IPC server creation fails', async () => {
+		mocks.createIpcServerMock.mockRejectedValueOnce(new Error('IPC unavailable'));
+
+		await runWatchCommand([ 'entry.ts' ]);
+
+		expect(mocks.watchers).toHaveLength(1);
+		expect(mocks.watchers[0]!.close).toHaveBeenCalledOnce();
+		expect(mocks.startMock).not.toHaveBeenCalled();
+		expect(mocks.closeIpcServerMock).not.toHaveBeenCalled();
+	});
+
 	test('does not spawn before Watchr is ready', async () => {
-		let ready: () => void = () => {};
-		mocks.startMock.mockReturnValueOnce(new Promise<void>(resolve => { ready = resolve }));
-		const starting = runWatchCommand(['entry.ts']);
+		const ready = Promise.withResolvers<void>();
+		mocks.startMock.mockReturnValueOnce(ready.promise);
+		const starting = startWatchCommand();
 		await new Promise<void>(resolve => setImmediate(resolve));
 		mocks.getWatchEventHandler()(changeEvent());
+		await settle();
 		expect(mocks.runMock).not.toHaveBeenCalled();
-		ready();
+		ready.resolve();
 		await starting;
+		expect(mocks.runMock).toHaveBeenCalledOnce();
+		ready.resolve();
+		await settle();
 		expect(mocks.runMock).toHaveBeenCalledOnce();
 	});
 
@@ -176,16 +235,29 @@ describe('watch command', () => {
 		const child = mocks.createChildProcess(null);
 		Object.assign(child, { signalCode: 'SIGTERM' });
 		mocks.runMock.mockReturnValueOnce(child);
-		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		signalHandlers.get('SIGINT')!('SIGINT');
 		signalHandlers.get('SIGTERM')!('SIGTERM');
-		await new Promise<void>(resolve => setImmediate(resolve));
+		await waitForWatchCommand();
 		expect(child.kill).not.toHaveBeenCalled();
 		expect(mocks.closeMock).toHaveBeenCalledOnce();
 		expect(mocks.closeIpcServerMock).toHaveBeenCalledOnce();
-		expect(exit).toHaveBeenCalledWith(0);
-		expect(exit).toHaveBeenCalledOnce();
+		expect(process.exitCode).toBe(0);
+	});
+
+	test('uses the conventional signal exit code when interrupted before spawning', async () => {
+		const starting = Promise.withResolvers<void>();
+		mocks.startMock.mockReturnValueOnce(starting.promise);
+		const watch = runWatchCommand([ 'entry.ts' ]);
+		await settle();
+
+		signalHandlers.get('SIGINT')!('SIGINT');
+		starting.resolve();
+		await watch;
+
+		expect(process.exitCode).toBe(130);
+		expect(mocks.runMock).not.toHaveBeenCalled();
+		expect(mocks.closeMock).toHaveBeenCalledOnce();
 	});
 
 	test('a second shutdown signal escalates a live child without creating another waiter', async () => {
@@ -201,11 +273,10 @@ describe('watch command', () => {
 			})
 		});
 		mocks.runMock.mockReturnValueOnce(child);
-		vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		signalHandlers.get('SIGINT')!('SIGINT');
 		signalHandlers.get('SIGTERM')!('SIGTERM');
-		await new Promise<void>(resolve => setImmediate(resolve));
+		await waitForWatchCommand();
 		expect(child.kill).toHaveBeenNthCalledWith(1, 'SIGINT');
 		expect(child.kill).toHaveBeenNthCalledWith(2, 'SIGKILL');
 		expect(child.listenerCount('exit')).toBe(0);
@@ -224,12 +295,10 @@ describe('watch command', () => {
 			})
 		});
 		mocks.runMock.mockReturnValueOnce(child);
-		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		signalHandlers.get('SIGINT')!('SIGINT');
-		await new Promise<void>(resolve => setImmediate(resolve));
-		expect(exit).toHaveBeenCalledOnce();
-		expect(exit).toHaveBeenCalledWith(130);
+		await waitForWatchCommand();
+		expect(process.exitCode).toBe(130);
 		expect(mocks.closeMock).toHaveBeenCalledOnce();
 		expect(mocks.closeIpcServerMock).toHaveBeenCalledOnce();
 	});
@@ -238,9 +307,9 @@ describe('watch command', () => {
 		const child = mocks.createChildProcess(null);
 		mocks.runMock.mockReturnValueOnce(child);
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		mocks.getDataListener()!({ type: 'dependency-overflow' });
-		await new Promise<void>(resolve => setImmediate(resolve));
+		await waitForWatchCommand();
 		expect(process.exitCode).toBe(1);
 		expect(stderr).toHaveBeenCalledWith(expect.stringContaining('coverage is incomplete'));
 		expect(child.kill).toHaveBeenCalledOnce();
@@ -270,7 +339,7 @@ describe('watch command', () => {
 		await expect(terminateProcess(child)).resolves.toBeNull();
 		expect(child.kill).not.toHaveBeenCalled();
 		mocks.runMock.mockReturnValueOnce(child);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		stdinDataHandler!();
 		await new Promise<void>(resolve => setImmediate(resolve));
 		expect(mocks.runMock).toHaveBeenCalledTimes(2);
@@ -280,10 +349,10 @@ describe('watch command', () => {
 		const child = mocks.createChildProcess(null);
 		mocks.runMock.mockReturnValueOnce(child);
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		mocks.startMock.mockRejectedValueOnce(new Error('Path not found'));
 		mocks.getDataListener()!({ type: 'dependency', path: '/missing/dependency.ts' });
-		await new Promise<void>(resolve => setImmediate(resolve));
+		await waitForWatchCommand();
 		expect(child.kill).toHaveBeenCalledOnce();
 		expect(mocks.closeMock).toHaveBeenCalledTimes(2);
 		expect(mocks.closeIpcServerMock).toHaveBeenCalledOnce();
@@ -300,7 +369,7 @@ describe('watch command', () => {
 			.mockImplementationOnce(() => restartedChild)
 			.mockImplementationOnce(() => secondRestartChild);
 
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 
 		const watchEventHandler = mocks.getWatchEventHandler()!;
 		watchEventHandler(changeEvent());
@@ -313,7 +382,7 @@ describe('watch command', () => {
 	});
 
 	test('closes runtime dependency watchers not used by the latest run', async () => {
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 
 		const dataListener = mocks.getDataListener()!;
 		dataListener({ type: 'signal', signal: 'SIGINT' });
@@ -337,7 +406,7 @@ describe('watch command', () => {
 
 	test('uses configured payload handlers without initial reruns and logs rename destinations', async () => {
 		const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
-		await runWatchCommand(['--clear-screen=false', 'entry.ts']);
+		await startWatchCommand([ '--clear-screen=false', 'entry.ts' ]);
 		expect(mocks.watchers[0]!.options).toMatchObject({ emitInitial: false, recursive: true });
 		expect(mocks.watchers[0]!.options).not.toHaveProperty('debounce');
 		mocks.getWatchEventHandler()({ ...changeEvent(), type: 'add', initial: true });
@@ -354,12 +423,12 @@ describe('watch command', () => {
 
 	test('reports operational errors through configured handlers and shuts down every watcher', async () => {
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		mocks.getDataListener()!({ type: 'dependency', path: '/tmp/dep.ts' });
 		await settle();
-		const onError = mocks.watchers[1]!.options.handlers!.error as WatchrEventHandler<'error'>;
+		const onError = mocks.watchers[1]!.options.handlers!.error as WatchrErrorHandler;
 		onError(new Error('native watcher failed'));
-		await settle();
+		await waitForWatchCommand();
 		expect(stderr).toHaveBeenCalledWith(expect.stringContaining('native watcher failed'));
 		expect(mocks.closeMock).toHaveBeenCalledTimes(2);
 		expect(mocks.closeIpcServerMock).toHaveBeenCalledOnce();
@@ -367,7 +436,7 @@ describe('watch command', () => {
 	});
 
 	test('deduplicates pending dependencies and preserves overlapping explicit include coverage', async () => {
-		await runWatchCommand(['--include', '/tmp/included', 'entry.ts']);
+		await startWatchCommand([ '--include', '/tmp/included', 'entry.ts' ]);
 		const pending = Promise.withResolvers<void>();
 		mocks.startMock.mockReturnValueOnce(pending.promise);
 		const data = mocks.getDataListener()!;
@@ -388,7 +457,7 @@ describe('watch command', () => {
 	});
 
 	test('waits for pending dependency starts before reconciling and coalesces reruns', async () => {
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		const pending = Promise.withResolvers<void>();
 		mocks.startMock.mockReturnValueOnce(pending.promise);
 		mocks.getDataListener()!({ type: 'dependency', path: '/tmp/dep.ts' });
@@ -403,11 +472,11 @@ describe('watch command', () => {
 	});
 
 	test('queues live dependency events during startup until registration completes', async () => {
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		const pending = Promise.withResolvers<void>();
 		mocks.startMock.mockReturnValueOnce(pending.promise);
 		mocks.getDataListener()!({ type: 'dependency', path: '/tmp/dep.ts' });
-		const onEvent = mocks.watchers[1]!.options.handlers!.all as WatchrEventHandler<'all'>;
+		const onEvent = mocks.watchers[1]!.options.handlers!.all as WatchrEventHandler;
 		onEvent({ ...changeEvent(), path: '/tmp/dep.ts' });
 		await settle();
 		expect(mocks.runMock).toHaveBeenCalledOnce();
@@ -419,18 +488,18 @@ describe('watch command', () => {
 	});
 
 	test.each([false, true])('closes pending dependency starts on shutdown (reject=%s)', async (reject) => {
-		vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 		const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-		await runWatchCommand(['entry.ts']);
+		await startWatchCommand();
 		const pending = Promise.withResolvers<void>();
 		mocks.startMock.mockReturnValueOnce(pending.promise);
 		mocks.getDataListener()!({ type: 'dependency', path: '/tmp/dep.ts' });
 		signalHandlers.get('SIGINT')!('SIGINT');
 		if (reject) { pending.reject(new Error('closed during startup')) } else { pending.resolve() }
-		await settle();
+		await waitForWatchCommand();
 		mocks.getDataListener()!({ type: 'dependency', path: '/tmp/late.ts' });
 		expect(mocks.watchers).toHaveLength(2);
 		expect(mocks.closeMock).toHaveBeenCalledTimes(2);
+		expect(mocks.watchers[1]!.close).toHaveBeenCalledTimes(2);
 		expect(mocks.runMock).toHaveBeenCalledOnce();
 		expect(stderr).not.toHaveBeenCalled();
 		expect(process.exitCode).toBe(0);

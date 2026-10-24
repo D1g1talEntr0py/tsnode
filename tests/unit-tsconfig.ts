@@ -173,6 +173,29 @@ describe('tsconfig utilities', () => {
 		} finally { fs.rmSync(directory, { recursive: true, force: true }) }
 	});
 
+	test('retains a recently accessed config when the cache evicts', () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsnode-tsconfig-lru-'));
+		try {
+			const configPath = path.join(directory, 'tsconfig.json');
+			fs.writeFileSync(configPath, '{}');
+			const original = loadTsconfig(configPath);
+
+			for (let index = 0; index < 63; index += 1) {
+				const otherPath = path.join(directory, `config-${index}.json`);
+				fs.writeFileSync(otherPath, '{}');
+				loadTsconfig(otherPath);
+			}
+
+			expect(loadTsconfig(configPath)).toBe(original);
+
+			const overflowPath = path.join(directory, 'overflow.json');
+			fs.writeFileSync(overflowPath, '{}');
+			loadTsconfig(overflowPath);
+
+			expect(loadTsconfig(configPath)).toBe(original);
+		} finally { fs.rmSync(directory, { recursive: true, force: true }) }
+	});
+
 	test('merges multiple base configs and resolves package configs without executing package code', () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsnode-tsconfig-'));
 		try {

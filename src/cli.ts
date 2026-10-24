@@ -214,7 +214,7 @@ const printHelp = () => {
 const rawArgv = process.argv.slice(2);
 
 if (rawArgv[0] === 'watch') {
-	await (await import('./watch/index.js')).runWatchCommand(rawArgv.slice(1));
+	await (await import('./watch.js')).runWatchCommand(rawArgv.slice(1));
 	process.exitCode ??= 0;
 } else {
 	const { findFirstPositionalIndex, removeArgvFlags, canForwardWorkerExecArgv } = await import('./remove-argv-flags');

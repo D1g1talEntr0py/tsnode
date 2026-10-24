@@ -3,15 +3,18 @@ import { fileURLToPath } from 'node:url';
 import { constants as osConstants } from 'node:os';
 import { parseArgs } from 'node:util';
 import { Watchr, type WatchrEventHandler } from '@d1g1tal/watchr';
-import { lightMagenta, lightGreen, yellow } from '../utils/ansi';
-import { run } from '../run';
-import { noop } from '../utils/constants';
-import { findFirstPositionalIndex, removeArgvFlags } from '../remove-argv-flags';
-import { closeIpcServer, createIpcServer } from '../utils/ipc/server';
-import { clearScreen, log } from './utils';
-import { debugEnabled } from '../utils/debug';
+import { lightMagenta, lightGreen, yellow, gray, lightCyan } from './utils/ansi';
+import { run } from './run';
+import { noop } from './utils/constants';
+import { findFirstPositionalIndex, removeArgvFlags } from './remove-argv-flags';
+import { closeIpcServer, createIpcServer } from './utils/ipc/server';
+import { debugEnabled } from './utils/debug';
 import type { ChildProcess } from 'node:child_process';
-import type { DependencyMessage, Flags } from '../types';
+import type { DependencyMessage, Flags } from './types';
+
+// From ansi-escapes
+// https://github.com/sindresorhus/ansi-escapes/blob/2b3b59c56ff77a/index.js#L80
+const clearScreen = '\u001Bc';
 
 const flags: Flags = {
 	noCache: { type: Boolean },
@@ -22,6 +25,7 @@ const flags: Flags = {
 	help: { type: Boolean, alias: 'h' }
 } as const;
 
+const log = (...messages: unknown[]) => console.log(gray(new Date().toLocaleTimeString()), lightCyan('[tsnode]'), ...messages);
 const isString = (entry: unknown): entry is string => typeof entry === 'string';
 const toStringArray = (value: unknown) => {
 	if (!value) { return [] }
@@ -58,7 +62,7 @@ export const terminateProcess = (child: ChildProcess, signal: NodeJS.Signals = '
 
 	if (pending) {
 		if (signal === 'SIGKILL') {
-			try { child.kill(signal) } catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))) }
+			try { child.kill(signal) } catch (error) { return Promise.reject(Error.isError(error) ? error : new Error(String(error))) }
 		}
 
 		return pending;
@@ -68,7 +72,7 @@ export const terminateProcess = (child: ChildProcess, signal: NodeJS.Signals = '
 	const termination = new Promise<number | null>((resolve, reject) => {
 		let settled = false;
 		const forceTimer = setTimeout(() => {
-			try { child.kill('SIGKILL') } catch (error) { finish(error instanceof Error ? error : new Error(String(error))) }
+			try { child.kill('SIGKILL') } catch (error) { finish(Error.isError(error) ? error : new Error(String(error))) }
 		}, timeout);
 		const deadline = setTimeout(() => finish(new Error('Child process did not terminate after SIGKILL')), timeout + 1000);
 		const onExit = () => { terminatedChildren.add(child); finish() };
@@ -100,7 +104,7 @@ export const terminateProcess = (child: ChildProcess, signal: NodeJS.Signals = '
 	terminatingChildren.set(child, termination);
 
 	if (!hasTerminated(child)) {
-		try { child.kill(signal) } catch (error) { finish(error instanceof Error ? error : new Error(String(error))) }
+		try { child.kill(signal) } catch (error) { finish(Error.isError(error) ? error : new Error(String(error))) }
 	}
 
 	return termination;
@@ -188,16 +192,7 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 	const registeringDependencies = new Map<string, Promise<void>>();
 	let reRun: (event?: string, filePath?: string) => void | Promise<void> = noop;
 
-	const server = await createIpcServer().catch((error: unknown) => {
-		process.exitCode = 1;
-		process.stderr.write(`Watch failed: ${String(error)}\n`);
-
-		return undefined;
-	});
-
-	if (!server) { return }
-
-	const onWatchEvent: WatchrEventHandler<'all'> = (event) => {
+	const onWatchEvent: WatchrEventHandler = (event) => {
 		if (event.initial) { return }
 		const changedPath = event.type === 'rename' || event.type === 'renameDir' ? event.to : event.path;
 		const relativePath = relative(cwd, changedPath);
@@ -214,20 +209,18 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 		}
 	};
 
-	let watcher: Watchr;
+	using watcher = new Watchr(watchTargets, watchrOptions);
 
-	try { watcher = new Watchr(watchTargets, watchrOptions) } catch (error) {
-		await closeIpcServer(server);
-
+	const server = await createIpcServer().catch((error: unknown) => {
 		process.exitCode = 1;
 		process.stderr.write(`Watch failed: ${String(error)}\n`);
+	});
 
-		return;
-	}
+	if (server === undefined) { return }
 
 	let shutdownPromise: Promise<void> | undefined;
 	let signalExitRequested = false;
-	const onStdin = () => { void reRun('Return key') };
+	const onStdin = () => void reRun('Return key');
 	const shutdown = (signal: NodeJS.Signals = 'SIGTERM') => {
 		exiting = true;
 
@@ -239,7 +232,6 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 
 		process.stdin.removeListener('data', onStdin);
 		process.stdin.pause();
-		watcher.close();
 
 		for (const dependencyWatcher of dependencyWatchers.values()) { dependencyWatcher.close() }
 
@@ -257,9 +249,12 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 	const fail = async (error: unknown) => {
 		if (exiting) { await shutdownPromise?.catch(noop); return }
 		process.exitCode = 1;
-		process.stderr.write(`Watch failed: ${error instanceof Error ? error.message : String(error)}\n`);
+		process.stderr.write(`Watch failed: ${Error.isError(error) ? error.message : String(error)}\n`);
 		try { await shutdown() } catch (cleanupError) {
 			process.stderr.write(`Watch cleanup failed: ${String(cleanupError)}\n`);
+			process.exitCode = 1;
+		} finally {
+			watcher.close();
 		}
 	};
 	const relaySignal = (signal: NodeJS.Signals) => {
@@ -270,15 +265,19 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 
 		signalExitRequested = true;
 
-		void shuttingDown.then(() => process.exit(runProcess ? runProcess.exitCode ?? (wasRunning && runProcess.signalCode ? 128 + osConstants.signals[runProcess.signalCode] : 0) : osConstants.signals[signal]), (error: unknown) => {
+		void shuttingDown.then(() => {
+			process.exitCode = runProcess ? runProcess.exitCode ?? (wasRunning && runProcess.signalCode ? 128 + osConstants.signals[runProcess.signalCode] : 0) : 128 + osConstants.signals[signal];
+			watcher.close();
+		}, (error: unknown) => {
 			process.stderr.write(`Watch cleanup failed: ${String(error)}\n`);
-			process.exit(1);
+			process.exitCode = 1;
+			watcher.close();
 		});
 	};
 
 	process.on('SIGINT', relaySignal);
 	process.on('SIGTERM', relaySignal);
-	server.on('error', (error: unknown) => { void fail(error) });
+	server.on('error', (error: unknown) => void fail(error));
 
 	server.on('data', (data: unknown) => {
 		if (exiting) { return }
@@ -301,14 +300,23 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 				// Register a new watcher for this dependency if it is not already being watched or registered
 				if (!dependencyWatchers.has(dependencyPath) && !registeringDependencies.has(dependencyPath)) {
 					const registration = (async () => {
+						let dependencyWatcher: Watchr | undefined;
+
 						try {
-							const dependencyWatcher = new Watchr(dependencyPath, watchrOptions);
+							dependencyWatcher = new Watchr(dependencyPath, watchrOptions);
 							dependencyWatchers.set(dependencyPath, dependencyWatcher);
 
 							await dependencyWatcher.start();
 
-							if (!exiting && debugEnabled) { log('Watching dependency', dependencyPath) }
+							if (exiting) {
+								dependencyWatcher.close();
+								dependencyWatchers.delete(dependencyPath);
+							} else if (debugEnabled) {
+								log('Watching dependency', dependencyPath);
+							}
 						} catch (error) {
+							dependencyWatcher?.close();
+							dependencyWatchers.delete(dependencyPath);
 							await fail(new Error(`Cannot watch dependency ${dependencyPath}: ${String(error)}`));
 						}
 					})().finally(() => {
@@ -340,9 +348,12 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 	const spawnProcess = () => {
 		if (exiting) { return }
 
-		const child = run(rawArgvFlags, options);
-		child.once('exit', () => terminatedChildren.add(child));
-		child.once('error', (error) => { terminatedChildren.add(child); void fail(error) });
+		const child = run(rawArgvFlags, options)
+			.once('exit', () => terminatedChildren.add(child))
+			.once('error', (error) => {
+				terminatedChildren.add(child);
+				void fail(error);
+			});
 
 		return child;
 	};
@@ -396,7 +407,7 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 	try {
 		await watcher.start();
 
-		if (exiting) { return }
+		if (exiting) { return await watcher.closed }
 
 		ready = true;
 		await reRun();
@@ -404,7 +415,7 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 		await fail(error);
 	}
 
-	if (exiting) { return }
+	if (exiting) { return await watcher.closed }
 
 	/**
 	 * On "Return" key
@@ -414,4 +425,6 @@ export const runWatchCommand = async (commandArgv = process.argv.slice(3)) => {
 	 * Watch explicit targets and dependencies reported by the child instead of the entire cwd.
 	 */
 	process.stdin.on('data', onStdin);
+
+	await watcher.closed;
 };

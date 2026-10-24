@@ -1,22 +1,39 @@
-import { dirname, isAbsolute, resolve } from 'node:path';
 import { Json } from './json';
+import { EvictingCache } from 'evicting-cache';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { createPathsMatcher, parseTsconfig, type PathsMatcher } from './tsconfig-parser';
 import type { TypeScriptConfiguration } from '../types';
 
 const identitySourceLimit = 64;
-const tsconfigCacheLimit = 64;
-const tsconfigCache = new Map<string, { identity: string; configuration: TypeScriptConfiguration }>();
+const tsconfigCache = new EvictingCache<string, { identity: string; configuration: TypeScriptConfiguration }>(64);
 const configIdentities = new WeakMap<TypeScriptConfiguration, string>();
 const pathMatchers = new WeakMap<TypeScriptConfiguration, PathsMatcher | null>();
 
+/**
+ * Resolves the paths for a given TypeScript configuration and module specifier.
+ * @param configuration The TypeScript configuration object.
+ * @param specifier The module specifier to resolve.
+ * @returns An array of resolved paths.
+ */
 export const resolveTsconfigPaths = (configuration: TypeScriptConfiguration, specifier: string) => {
 	return pathMatchers.get(configuration)?.(specifier) ?? [];
 };
 
+/**
+ * Generates a cache key for the TypeScript configuration.
+ * @param configPath The path to the tsconfig file.
+ * @param configuration The TypeScript configuration object.
+ * @returns A string representing the cache key.
+ */
 export const getTsconfigCacheKey = (configPath = 'tsconfig.json', configuration = loadTsconfig(configPath)) => {
 	return configuration ? configIdentities.get(configuration) ?? Json.serialize(configuration) : `${resolve(configPath)}\0missing`;
 };
 
+/**
+ * Loads the TypeScript configuration from the specified path.
+ * @param configPath The path to the tsconfig file.
+ * @returns The TypeScript configuration object or undefined if loading fails.
+ */
 export const loadTsconfig = (configPath = 'tsconfig.json'): TypeScriptConfiguration | undefined => {
 	const resolvedConfigPath = resolve(configPath);
 	const fileCache = new Map<string, string>();
@@ -52,10 +69,7 @@ export const loadTsconfig = (configPath = 'tsconfig.json'): TypeScriptConfigurat
 		configIdentities.set(configuration, identity);
 		pathMatchers.set(configuration, createPathsMatcher({ path: resolvedConfigPath, config: configuration }));
 
-		tsconfigCache.delete(resolvedConfigPath);
-		tsconfigCache.set(resolvedConfigPath, { identity, configuration });
-
-		if (tsconfigCache.size > tsconfigCacheLimit) { tsconfigCache.delete(tsconfigCache.keys().next().value!) }
+		tsconfigCache.put(resolvedConfigPath, { identity, configuration });
 
 		return configuration;
 	} catch {
