@@ -68,6 +68,12 @@ export const createIpcSender = (onDisconnect: () => void = noop) => {
 			socket.unref();
 		}
 	};
+	const onWrite = (error?: Error | null) => {
+		inFlight -= 1;
+		clearTimeout(stallTimer);
+		stallTimer = undefined;
+		if (error) { disconnect() } else { updateLiveness() }
+	};
 	const flush = () => {
 		updateLiveness();
 		if (!socket || blocked || closed) { return }
@@ -88,12 +94,7 @@ export const createIpcSender = (onDisconnect: () => void = noop) => {
 			queuedBytes -= next.length;
 			inFlight += 1;
 			try {
-				blocked = !socket.write(next, (error) => {
-					inFlight -= 1;
-					clearTimeout(stallTimer);
-					stallTimer = undefined;
-					if (error) { disconnect() } else { updateLiveness() }
-				});
+				blocked = !socket.write(next, onWrite);
 			} catch { disconnect() }
 		}
 		updateLiveness();

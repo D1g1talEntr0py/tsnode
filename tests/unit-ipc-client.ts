@@ -53,6 +53,58 @@ describe('IPC client', () => {
 		expect(sender.stats().queuedMessages).toBe(0);
 	});
 
+	test('shares write completions per sender without losing in-flight tracking or error isolation', () => {
+		vi.useFakeTimers();
+		const connectSender = () => {
+			const sender = createIpcSender();
+			const socket = new net.Socket();
+			const completions: Array<(error?: Error | null) => void> = [];
+			const unref = vi.fn(() => socket);
+			socket.ref = vi.fn(() => socket);
+			socket.unref = unref;
+			socket.write = (
+				_chunk: Uint8Array | string,
+				encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+				callback?: (error?: Error | null) => void,
+			) => {
+				const completion = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback;
+				if (completion) { completions.push(completion) }
+				return true;
+			};
+			sender.connect(socket);
+			return { sender, unref, completions };
+		};
+		const first = connectSender();
+		const second = connectSender();
+		try {
+			for (let index = 0; index < 3; index += 1) {
+				first.sender.send({ type: 'dependency', path: `/module-${index}.ts` });
+			}
+			second.sender.send({ type: 'signal', signal: 'SIGINT' });
+
+			expect(first.completions).toHaveLength(3);
+			expect(new Set(first.completions).size).toBe(1);
+			expect(first.completions[0]).not.toBe(second.completions[0]);
+			first.unref.mockClear();
+			first.completions[2]!();
+			first.completions[0]!(null);
+			expect(first.unref).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(2);
+			first.completions[1]!();
+			expect(first.unref).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(1);
+
+			second.completions[0]!(new Error('write failed'));
+			expect(second.sender.stats().closed).toBe(true);
+			expect(first.sender.stats().closed).toBe(false);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			first.sender.disconnect();
+			second.sender.disconnect();
+			vi.useRealTimers();
+		}
+	});
+
 	test('bounds queued traffic, coalesces dependencies, and prioritizes signals after drain', () => {
 		const sender = createIpcSender();
 		const socket = new EventEmitter() as net.Socket;
