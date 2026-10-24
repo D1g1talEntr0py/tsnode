@@ -6,6 +6,37 @@ import cache from '../src/utils/transform/cache';
 const base64Module = (code: string) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
 describe('transform index', () => {
+	test('keeps esbuild loading lazy and reuses its module and version', () => {
+		const result = spawnSync(process.execPath, [
+			'--import', new URL('./utils/source-resolve-hook.ts', import.meta.url).href,
+			'--input-type=module', '--eval', `
+				import assert from 'node:assert/strict';
+				import { createRequire } from 'node:module';
+				import { transformSync, stripTypes } from ${JSON.stringify(new URL('../src/utils/transform/index.ts', import.meta.url).href)};
+				const require = createRequire(${JSON.stringify(import.meta.url)});
+				const modulePath = require.resolve('esbuild');
+				const versionPath = require.resolve('esbuild/package.json');
+				assert.equal(require.cache[modulePath], undefined);
+				assert.equal(require.cache[versionPath], undefined);
+				stripTypes('const lazy: number = 1;');
+				assert.equal(require.cache[modulePath], undefined);
+				assert.equal(require.cache[versionPath], undefined);
+				transformSync('export const lazy = 1;', 'lazy-first.ts');
+				const loadedModule = require.cache[modulePath];
+				const loadedVersion = require.cache[versionPath];
+				assert.ok(loadedModule);
+				assert.ok(loadedVersion);
+				// A second, uncached transform must reuse both singletons.
+				delete require.cache[modulePath];
+				delete require.cache[versionPath];
+				transformSync('export const lazy = 2;', 'lazy-second.ts');
+				assert.equal(require.cache[modulePath], undefined);
+				assert.equal(require.cache[versionPath], undefined);
+			`,
+		], { encoding: 'utf-8', env: { ...process.env, TSNODE_DISABLE_CACHE: '1' } });
+		expect(result.status, result.stderr).toBe(0);
+	});
+
 	test('formats cross-realm transform failures, rejects spoofs, and preserves ordinary DOMExceptions', () => {
 		// Stub only the synchronous esbuild boundary in an isolated process:
 		// esbuild's real CommonJS transformSync export is a non-configurable getter.

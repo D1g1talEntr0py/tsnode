@@ -16,16 +16,16 @@ type MutableTransformFailure = Error & {
 
 let loadModule: NodeJS.Require | undefined;
 
-const getLoadModule = () => loadModule ?? (loadModule = createRequire(import.meta.url));
+const getLoadModule = () => loadModule ??= createRequire(import.meta.url);
 
 // Resolving esbuild's package.json costs ~1ms and is only needed once an esbuild transform actually happens, which the native-strip path never reaches.
 let esbuildVersionSalt: string | undefined;
 
-const getEsbuildVersionSalt = () => esbuildVersionSalt ?? (esbuildVersionSalt = `-${(getLoadModule()('esbuild/package.json') as { version: string }).version}`);
+const getEsbuildVersionSalt = () => esbuildVersionSalt ??= `-${(getLoadModule()('esbuild/package.json') as { version: string }).version}`;
 
 let esbuildModule: EsbuildModule | undefined;
 
-const getEsbuildModuleSync = () => esbuildModule ?? (esbuildModule = getLoadModule()('esbuild') as EsbuildModule);
+const getEsbuildModuleSync = () => esbuildModule ??= getLoadModule()('esbuild') as EsbuildModule;
 
 const isTransformFailure = (error: unknown): error is MutableTransformFailure => {
 	if (error === null || typeof error !== 'object') { return false }
@@ -86,9 +86,11 @@ const needsSourcefilePatch = (sourcefile: string | undefined) => !sourcefile ? f
 
 let defaultOptionsIdentity: string | undefined;
 
+const expressionIdentity = (value: RegExp | undefined) => value instanceof RegExp ? [value.source, value.flags] : undefined;
+const isCustomOption = (option: string) => option !== 'sourcefile' && option !== 'tsconfigRaw';
+
 const getCustomOptionsIdentity = (options: TransformOptions) => {
 	let cacheable = true;
-	const expressionIdentity = (value: RegExp | undefined) => value instanceof RegExp ? [value.source, value.flags] : undefined;
 	const identity = Json.serialize([ options, Object.keys(options), expressionIdentity(options.mangleProps), expressionIdentity(options.reserveProps) ], function (this: unknown, key: string, value: unknown) {
 		const original: unknown = (this as Record<string, unknown>)[key];
 
@@ -117,7 +119,7 @@ export const transformSync = (code: string, filePath: string, extendOptions?: Ca
 		if (tsconfigRaw !== undefined) { esbuildOptions.tsconfigRaw = tsconfigRaw }
 	}
 
-	const customOptions = Object.keys(esbuildExtendOptions).some(option => option !== 'sourcefile' && option !== 'tsconfigRaw') || (!snapshot && esbuildOptions.tsconfigRaw !== undefined);
+	const customOptions = Object.keys(esbuildExtendOptions).some(isCustomOption) || (!snapshot && esbuildOptions.tsconfigRaw !== undefined);
 	const optionsIdentity = customOptions ? getCustomOptionsIdentity(esbuildOptions) : defaultOptionsIdentity ??= Json.serialize({ ...cacheConfig, format: 'esm' });
 	const compilerIdentity = snapshot && !customOptions ? snapshot.identity ??= Json.serialize([optionsIdentity, tsconfigHash ?? '', snapshot.serialized, getEsbuildVersionSalt()]) : Json.serialize([optionsIdentity, tsconfigHash ?? '', snapshot?.serialized ?? Json.serialize(esbuildOptions.tsconfigRaw) ?? '', getEsbuildVersionSalt()]);
 	const identity = `[${Json.serialize(code)},${Json.serialize({ filePath, sourcefile: esbuildOptions.sourcefile, originalSourcefile: originalSourcefile === esbuildOptions.sourcefile ? undefined : originalSourcefile })},${compilerIdentity}]`;

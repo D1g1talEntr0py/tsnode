@@ -10,6 +10,25 @@ import { childEnvironment, createProjectFixture } from './utils/fixture';
 import { Json } from '../src/utils/json';
 
 describe('hook resolve', () => {
+	test.each(['ts', 'tsx', 'jsx'])('resolves direct .%s files once without parsing tsconfig', (extension) => {
+		const data = createData();
+		const resolve = createResolveSync(data);
+		const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL: 'file:///project/main.js' };
+		const specifier = `./module.${extension}`;
+		const resolved = { url: `file:///project/module.${extension}`, format: 'module-typescript', shortCircuit: true };
+		const calls: string[] = [];
+		const result = resolve(specifier, context, (request, nextContext) => {
+			calls.push(request);
+			expect(nextContext).toBe(context);
+			return resolved;
+		});
+
+		expect(result).toBe(resolved);
+		expect(result.format).toBe('module');
+		expect(calls).toEqual([specifier]);
+		expect(data.hasLoadedTsconfig).toBe(false);
+	});
+
 	test.each([
 		['cross-realm Error', () => runInNewContext('new Error("missing")') as Error, true],
 		['prototype spoof', () => Object.create(Error.prototype) as Error, false],

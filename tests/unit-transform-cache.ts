@@ -5,6 +5,9 @@ import path from 'node:path';
 import { utimesSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+// Load the cache against this suite's filesystem mocks even when another suite imported it first.
+vi.hoisted(() => vi.resetModules());
+
 vi.mock('node:fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('node:fs')>();
 	const mocked = {

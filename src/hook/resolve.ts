@@ -349,16 +349,6 @@ const isValidDirectSpecifier = (specifier: string, hookData: HookData) => {
 };
 
 /**
- * Checks if a module specifier can be directly resolved as a file.
- * @param specifier The module specifier.
- * @param hookData The hook data containing the namespace.
- * @returns True if the specifier can be directly resolved as a file, false otherwise.
- */
-const canUseDirectFileResolve = (specifier: string, hookData: HookData) => {
-	return isValidDirectSpecifier(specifier, hookData) && tsExtensionsPattern.test(specifier);
-};
-
-/**
  * Checks if a module specifier can be directly resolved as a runtime file.
  * @param specifier The module specifier.
  * @param context The resolve hook context.
@@ -379,7 +369,7 @@ const createResolveWithoutNamespace = (hookData: HookData): ResolveHookSync => (
 
 	if (hookData.virtualSources?.has(specifier)) { return { format: 'module', shortCircuit: true, url: specifier } }
 
-	if (canUseDirectFileResolve(specifier, hookData)) { return shouldFinalizeDirectResolve(nextResolve(specifier, context)) }
+	if (isValidDirectSpecifier(specifier, hookData) && tsExtensionsPattern.test(specifier)) { return shouldFinalizeDirectResolve(nextResolve(specifier, context)) }
 
 	if (canTryDirectRuntimeResolve(specifier, context, hookData)) {
 		try {
