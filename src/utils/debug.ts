@@ -29,7 +29,7 @@ const createReplacer = (() => {
 const formatDebugValue = (value: unknown) => {
 	if (typeof value === 'string') { return value }
 
-	if (value instanceof Error) {
+	if (Error.isError(value)) {
 		return Json.serialize({ name: value.name, message: value.message, stack: value.stack, cause: value.cause }, null, 2);
 	}
 

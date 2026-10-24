@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, test } from 'vitest';
 import { createData } from '../src/hook/initialize';
 import { createResolveSync } from '../src/hook/resolve';
@@ -9,6 +10,83 @@ import { childEnvironment, createProjectFixture } from './utils/fixture';
 import { Json } from '../src/utils/json';
 
 describe('hook resolve', () => {
+	test.each([
+		['cross-realm Error', () => runInNewContext('new Error("missing")') as Error, true],
+		['prototype spoof', () => Object.create(Error.prototype) as Error, false],
+	] as const)('only retries exported missing paths for genuine errors: %s', (_name, createError, genuine) => {
+		const resolve = createResolveSync(createData({ tsconfig: false }));
+		const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL: 'file:///project/main.ts' };
+		const failure = Object.assign(createError(), { code: 'ERR_MODULE_NOT_FOUND', url: 'file:///project/exported.js' });
+		const calls: string[] = [];
+		const resolved = { url: 'file:///project/exported.ts', format: 'module', shortCircuit: true };
+		let result: unknown;
+		let caught: unknown;
+		try {
+			result = resolve('package', context, specifier => {
+				calls.push(specifier);
+				if (specifier === 'file:///project/exported.ts') { return resolved }
+				throw failure;
+			});
+		} catch (error) { caught = error }
+
+		expect(calls).toEqual(genuine ? ['package', 'file:///project/exported.ts'] : ['package']);
+		expect(result).toBe(genuine ? resolved : undefined);
+		expect(caught).toBe(genuine ? undefined : failure);
+	});
+
+	test.each([
+		['cross-realm Error', () => runInNewContext('new Error("directory")') as Error, true],
+		['prototype spoof', () => Object.create(Error.prototype) as Error, false],
+	] as const)('only retries directory imports for genuine errors: %s', (_name, createError, genuine) => {
+		const resolve = createResolveSync(createData({ tsconfig: false }));
+		const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL: 'file:///project/main.js' };
+		const failure = Object.assign(createError(), { code: 'ERR_UNSUPPORTED_DIR_IMPORT', url: 'file:///project/folder' });
+		const calls: string[] = [];
+		const resolved = { url: 'file:///project/folder/index.ts', format: 'module', shortCircuit: true };
+		let result: unknown;
+		let caught: unknown;
+		try {
+			result = resolve('./folder', context, specifier => {
+				calls.push(specifier);
+				if (specifier === 'file:///project/folder/index.ts') { return resolved }
+				throw failure;
+			});
+		} catch (error) { caught = error }
+
+		expect(calls).toEqual(genuine ? ['./folder', 'file:///project/folder/index.ts'] : ['./folder']);
+		expect(result).toBe(genuine ? resolved : undefined);
+		expect(caught).toBe(genuine ? undefined : failure);
+	});
+
+	test.each([
+		['cross-realm Error', () => runInNewContext('new Error()') as Error, true],
+		['prototype spoof', () => Object.create(Error.prototype) as Error, false],
+	] as const)('preserves identity and only cleans genuine index error messages: %s', (_name, createError, genuine) => {
+		const resolve = createResolveSync(createData({ tsconfig: false }));
+		const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL: 'file:///project/main.js' };
+		const directoryError = Object.assign(new Error('directory'), { code: 'ERR_UNSUPPORTED_DIR_IMPORT', url: 'file:///project/folder' });
+		const message = "Cannot find module '/project/folder/index'";
+		const indexError = Object.assign(createError(), { message, stack: `Error: ${message}`, code: 'ERR_MODULE_NOT_FOUND' });
+		let caught: unknown;
+		try {
+			resolve('./folder', context, specifier => { throw specifier === './folder' ? directoryError : indexError });
+		} catch (error) { caught = error }
+
+		const expectedMessage = genuine ? "Cannot find module '/project/folder'" : message;
+		expect(caught).toBe(indexError);
+		expect(indexError.message).toBe(expectedMessage);
+		expect(indexError.stack).toBe(`Error: ${expectedMessage}`);
+	});
+
+	test('rethrows a DOMException unchanged without module resolution metadata', () => {
+		const resolve = createResolveSync(createData({ tsconfig: false }));
+		const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL: 'file:///project/main.js' };
+		const failure = new DOMException('operation aborted', 'AbortError');
+		let caught: unknown;
+		try { resolve('./folder', context, () => { throw failure }) } catch (error) { caught = error }
+		expect(caught).toBe(failure);
+	});
+
 	test('does not parse tsconfig until an alias needs it', async () => {
 		await using fixture = await createProjectFixture({
 			'tsconfig.json': Json.serialize({ compilerOptions: { paths: { '@app/*': ['./*'], 'ns:foo': ['./typed.ts'] } } })!,

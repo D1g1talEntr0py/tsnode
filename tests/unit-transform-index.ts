@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, test, vi } from 'vitest';
 import { transformSync, stripTypes } from '../src/utils/transform/index';
 import cache from '../src/utils/transform/cache';
@@ -5,6 +6,41 @@ import cache from '../src/utils/transform/cache';
 const base64Module = (code: string) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
 describe('transform index', () => {
+	test('formats cross-realm transform failures, rejects spoofs, and preserves ordinary DOMExceptions', () => {
+		// Stub only the synchronous esbuild boundary in an isolated process:
+		// esbuild's real CommonJS transformSync export is a non-configurable getter.
+		const result = spawnSync(process.execPath, [
+			'--import', new URL('./utils/source-resolve-hook.ts', import.meta.url).href,
+			'--input-type=module', '--eval', `
+				import assert from 'node:assert/strict';
+				import { createRequire } from 'node:module';
+				import { runInNewContext } from 'node:vm';
+				import { transformSync } from ${JSON.stringify(new URL('../src/utils/transform/index.ts', import.meta.url).href)};
+				const require = createRequire(${JSON.stringify(import.meta.url)});
+				let failure;
+				require.cache[require.resolve('esbuild')] = {
+					exports: { transformSync() { throw failure; } },
+				};
+				for (const [error, genuine] of [
+					[runInNewContext('new Error("cross-realm")'), true],
+					[Object.create(Error.prototype), false],
+				]) {
+					failure = Object.assign(error, { errors: [], warnings: [] });
+					const originalName = failure.name;
+					assert.throws(() => transformSync('invalid', 'failure.ts'), thrown => thrown === failure);
+					assert.equal(failure.name, genuine ? 'TransformError' : originalName);
+					assert.equal(Object.hasOwn(failure, 'errors'), !genuine);
+					assert.equal(Object.hasOwn(failure, 'warnings'), !genuine);
+				}
+				// DOMException is branded as an error but lacks esbuild's metadata.
+				failure = new DOMException('aborted', 'AbortError');
+				assert.throws(() => transformSync('invalid', 'dom-failure.ts'), thrown => thrown === failure);
+				assert.equal(failure.name, 'AbortError');
+			`,
+		], { encoding: 'utf-8', env: { ...process.env, TSNODE_DISABLE_CACHE: '1' } });
+		expect(result.status, result.stderr).toBe(0);
+	});
+
 	test('stripTypes removes type syntax and keeps runtime behavior', async () => {
 		const source = 'const value: number = 1; export default value;';
 		const stripped = stripTypes(source);

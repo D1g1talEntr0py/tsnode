@@ -151,7 +151,7 @@ const resolveBaseSync = (specifier: string, context: ResolveHookContext, nextRes
 	try {
 		return nextResolve(specifier, context);
 	} catch (error) {
-		if (error instanceof Error && !isModuleFound(getErrorCode(error))) {
+		if (Error.isError(error) && !isModuleFound(getErrorCode(error))) {
 			// Resolving .js -> .ts in exports/imports map
 			const errorPath = getMissingPathFromNotFound(error);
 
@@ -201,13 +201,13 @@ const resolveDirectorySync = (specifier: string, context: ResolveHookContext, ne
 	try {
 		return resolveBaseSync(specifier, context, nextResolve, hookData);
 	} catch (error) {
-		if (error instanceof Error && getErrorCode(error) === 'ERR_UNSUPPORTED_DIR_IMPORT') {
+		if (Error.isError(error) && getErrorCode(error) === 'ERR_UNSUPPORTED_DIR_IMPORT') {
 			const errorPath = getMissingPathFromNotFound(error);
 			if (errorPath) {
 				try {
 					return resolveExtensionsOrThrowSync(`${errorPath}/index`, context, nextResolve);
 				} catch (indexError) {
-					if (!(indexError instanceof Error)) { throw indexError }
+					if (!Error.isError(indexError)) { throw indexError }
 
 					const { message } = indexError;
 					// eslint-disable-next-line quotes

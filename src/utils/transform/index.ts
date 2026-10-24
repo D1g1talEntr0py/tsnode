@@ -30,7 +30,7 @@ const getEsbuildModuleSync = () => esbuildModule ?? (esbuildModule = getLoadModu
 const isTransformFailure = (error: unknown): error is MutableTransformFailure => {
 	if (error === null || typeof error !== 'object') { return false }
 
-	return error instanceof Error && 'errors' in error && Array.isArray(error.errors) && 'warnings' in error && Array.isArray(error.warnings);
+	return Error.isError(error) && 'errors' in error && Array.isArray(error.errors) && 'warnings' in error && Array.isArray(error.warnings);
 };
 
 const bucket = (value: string) => {

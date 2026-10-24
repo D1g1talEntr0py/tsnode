@@ -588,6 +588,8 @@ TSNODE_SOURCE_MAPS=1 tsnode ./src/main.ts
 
 Registrations use Node's `module.getSourceMapsSupport()` / `module.setSourceMapsSupport()` lifecycle APIs. When tsnode enables maps, it includes dependencies and generated code, matching `process.setSourceMapsEnabled(true)`. It restores the previous `enabled`, `nodeModules`, and `generatedCode` options after its last owning registration is cleaned up. Already-enabled custom settings and later external changes through either Node setter are left untouched.
 
+Error detection uses `Error.isError()`, so genuine errors from other realms (such as `node:vm` contexts) and `DOMException` instances receive error-specific handling in resolution, transform failures, watch diagnostics, and debug formatting. Objects that only inherit from `Error.prototype` are not treated as genuine errors.
+
 ## Type-checking and compiler behavior
 
 tsnode runs code; it does not replace static type-checking.
