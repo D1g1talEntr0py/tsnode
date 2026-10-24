@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1](https://github.com/D1g1talEntr0py/tsnode/compare/v1.5.0...v1.5.1) - 2026-10-24
+
+
+
+
+### Bug Fixes
+* **core:** recognize genuine errors across realms ([1e4450c](https://github.com/D1g1talEntr0py/tsnode/commit/1e4450c8ac3ddb893f39baa3398c16c1d8d3cdbf))
+
+### Bug Fixes
+* **cli:** preserve signal acknowledgement timing ([8191288](https://github.com/D1g1talEntr0py/tsnode/commit/8191288c04a7a6967c6c0bf1d87a806b2ec10dbb))
+
+
+### Performance Improvements
+* **benchmarks:** add allocation workloads and streamline reporting ([9d560f4](https://github.com/D1g1talEntr0py/tsnode/commit/9d560f474cf124733c21d5f29a2f2a800dc4de49))
+
+### Performance Improvements
+* **ipc:** reuse write completion callback ([b9bd58c](https://github.com/D1g1talEntr0py/tsnode/commit/b9bd58cda604a06143b753b67d947e2aa463a354))
+
+### Performance Improvements
+* **loader:** streamline direct resolution and transform setup ([b35ec30](https://github.com/D1g1talEntr0py/tsnode/commit/b35ec30eb630467e254b82c310eea9c5371294a5))
+
+### Performance Improvements
+* **tsconfig:** reduce parser and resolution overhead ([f54c1c9](https://github.com/D1g1talEntr0py/tsnode/commit/f54c1c92bfa58289b9980083e181999ba614cf02))
+
+
+
+
+
+### Chores
+* **deps:** upgrade runtime and tooling dependencies ([0c55246](https://github.com/D1g1talEntr0py/tsnode/commit/0c552462c073956e90f89dab4a2eac87dfe7fd29))
+
+
+
+
+
+
+
 ## [1.5.0](https://github.com/D1g1talEntr0py/tsnode/compare/v1.4.0...v1.5.0) - 2026-10-15
 
 
@@ -20,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chores
 * **repo:** update CI and documentation ignore policy ([523c848](https://github.com/D1g1talEntr0py/tsnode/commit/523c8485de5029cbcb37c1b0eee15293f4e615fc))
+
+### Chores
+* **release:** 1.5.0 [skip ci] ([2468e69](https://github.com/D1g1talEntr0py/tsnode/commit/2468e69d26410428d8c48bdaa514edc3bd6621e1))
 
 
 
