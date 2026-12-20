@@ -128,19 +128,22 @@ const measureCell = async (
 	const entryPath = path.join(fixturePath, scenario.entry);
 	const args = scenario.args ? scenario.args(entryPath, cliPath) : (scenario.runner === 'tsx' ? [cliPath, entryPath] : [entryPath]);
 	const usesCache = scenario.runner === 'tsx';
+	const env = scenario.compileCache
+		? { ...isolatedCacheEnv, NODE_COMPILE_CACHE: path.join(fixturePath, 'node-compile-cache'), NODE_DISABLE_COMPILE_CACHE: undefined }
+		: isolatedCacheEnv;
 
 	// Reset cache before warmup: avoids stale-file skew and cross-cell pollution
 	if (usesCache) {
 		await clearTransformCache();
 	}
-	await runOnce(nodePath, args, fixturePath, isolatedCacheEnv);
+	await runOnce(nodePath, args, fixturePath, env);
 
 	const results: RunResult[] = [];
 	for (let run = 0; run < runs; run += 1) {
 		if (usesCache && cold) {
 			await clearTransformCache();
 		}
-		results.push(await runOnce(nodePath, args, fixturePath, isolatedCacheEnv));
+		results.push(await runOnce(nodePath, args, fixturePath, env));
 	}
 	return results;
 };

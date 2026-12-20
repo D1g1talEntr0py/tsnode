@@ -6,6 +6,7 @@ import {
 	mixedTsTree,
 	nonErasableTsTree,
 	tsconfigForTree,
+	uniqueTsTree,
 	metricsReporter,
 	type SpecifierStyle,
 } from './generate-fixture';
@@ -28,6 +29,7 @@ export type Scenario = {
 	 * these ignore `--compare`.
 	 */
 	runner: 'tsx' | 'node';
+	compileCache?: boolean;
 	implementations?: 'all' | 'local-only';
 
 	/**
@@ -66,6 +68,43 @@ export const scenarios: Scenario[] = [
 		}),
 		entry: 'main.ts',
 		runner: 'tsx',
+	},
+	{
+		name: 'esm-ts-params',
+		default: false,
+		description: 'Constructor parameter properties in every module, without enums or namespaces',
+		build: (moduleCount, specifierStyle) => ({
+			...tsconfigForTree,
+			'package.json': Json.serialize({ type: 'module' })!,
+			...nonErasableTsTree(moduleCount, specifierStyle, 'params'),
+		}),
+		entry: 'main.ts',
+		runner: 'tsx',
+	},
+	...(['unique', 'jsdoc', 'mixed-js'] as const).map((variant): Scenario => ({
+		name: `esm-ts-${variant}`,
+		default: false,
+		description: `Distinct TypeScript sources (${variant})`,
+		build: (moduleCount, specifierStyle) => ({
+			...tsconfigForTree,
+			'package.json': Json.serialize({ type: 'module' })!,
+			...uniqueTsTree(moduleCount, specifierStyle, variant),
+		}),
+		entry: 'main.ts',
+		runner: 'tsx',
+	})),
+	{
+		name: 'native-ts-cached',
+		default: false,
+		description: 'Node native type stripping on distinct TypeScript sources with V8 compile caching',
+		build: moduleCount => ({
+			...tsconfigForTree,
+			'package.json': Json.serialize({ type: 'module' })!,
+			...uniqueTsTree(moduleCount, 'ts'),
+		}),
+		entry: 'main.ts',
+		runner: 'node',
+		compileCache: true,
 	},
 	{
 		name: 'esm-ts-enum',

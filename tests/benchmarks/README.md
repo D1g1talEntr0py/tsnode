@@ -23,7 +23,17 @@ For `--json`, use `pnpm --silent` so pnpm's script banner stays out of stdout an
 | `esm-ts` | ✅ | tsnode CLI | Transform + resolution hot path (`--specifier` applies) |
 | `native-ts` | ✅ | `node` | Node's native type stripping — reference floor |
 
-Additional opt-in scenarios cover non-erasable syntax fallback (`esm-ts-enum`, `esm-ts-namespace`, `esm-ts-decorator`), a mixed mostly-erasable tree with sparse fallback modules (`esm-ts-mixed-decorator`), and fork-required CLI startup (`cli-test`).
+Additional opt-in scenarios cover non-erasable syntax fallback (`esm-ts-enum`, `esm-ts-namespace`, `esm-ts-decorator`, `esm-ts-params`), a mixed mostly-erasable tree with sparse fallback modules (`esm-ts-mixed-decorator`), and fork-required CLI startup (`cli-test`).
+
+The default `esm-ts` tree intentionally shares identical leaf sources. Use `esm-ts-unique` for a distinct type declaration in every file, `esm-ts-jsdoc` for the same graph with `@internal` comments, and `esm-ts-mixed-js` for plain JavaScript leaves imported by TypeScript. `native-ts-cached` runs the unique tree with explicit `.ts` imports and an isolated Node compile cache, retained even with `--cold`.
+
+```sh
+pnpm benchmark esm-ts-unique native-ts-cached --modules 1000
+pnpm benchmark esm-ts-jsdoc esm-ts-params esm-ts-mixed-js --compare tsx --modules 300 --cold
+pnpm benchmark esm-ts-unique --modules 2500 --runs 5   # exceed the per-process publication limit
+```
+
+For an unchanged multi-runner baseline use `pnpm benchmark:compare`. Its complex fixture combines enums, namespaces and parameter properties, so use `esm-ts-params` separately to isolate constructor fallback. The first warm run after populating a new cache can include maintenance; use `--json` to distinguish it from later runs.
 
 Running with no scenario names runs the **default set**. All tsnode scenarios run through the **tsnode CLI** (not `--import`) for consistency with real usage; ordinary CLI invocations run in-process (no extra Node spawn), so these rows reflect the same startup path users get from `tsnode file.ts`.
 

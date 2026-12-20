@@ -2,7 +2,7 @@ import { Json } from '../../../src/utils/json';
 import type { FileTree } from '../../utils/fixture';
 
 export type SpecifierStyle = 'ts' | 'js' | 'extensionless';
-export type NonErasableSyntax = 'enum' | 'namespace' | 'decorator';
+export type NonErasableSyntax = 'enum' | 'namespace' | 'decorator' | 'params';
 
 const specifierByStyle: Record<SpecifierStyle, (moduleName: string) => string> = {
 	ts: moduleName => `./${moduleName}.ts`,
@@ -47,17 +47,23 @@ const createTree = (
 	moduleCount: number,
 	specifierStyle: SpecifierStyle,
 	createModule: (index: number, valueExpression: string) => string,
+	jsLeaves = false,
 ): FileTree => {
 	const toSpecifier = specifierByStyle[specifierStyle];
 	const files: FileTree = {};
+	const isJsLeaf = (index: number) => jsLeaves && index !== 0 && index * 3 + 1 >= moduleCount;
 
 	for (let i = 0; i < moduleCount; i += 1) {
 		const children = childrenOf(i, moduleCount);
 		const imports = children.map(
-			(child, index) => `import { value as v${index} } from '${toSpecifier(`module-${child}`)}';`,
+			(child, index) => `import { value as v${index} } from '${isJsLeaf(child) ? `./module-${child}.js` : toSpecifier(`module-${child}`)}';`,
 		).join('\n');
 		const valueExpression = children.length > 0 ? children.map((_, index) => `v${index}`).join(' + ') : '1';
-		files[`module-${i}.ts`] = `${imports}\n${evalMark}\n${createModule(i, valueExpression)}\n`;
+		if (isJsLeaf(i)) {
+			files[`module-${i}.js`] = `${evalMark}\nexport const value = 1;\n`;
+		} else {
+			files[`module-${i}.ts`] = `${imports}\n${evalMark}\n${createModule(i, valueExpression)}\n`;
+		}
 	}
 
 	files['main.ts'] = `import { value } from '${toSpecifier('module-0')}';\nconsole.log('total', value);\n${metricsReporter}\n`;
@@ -75,8 +81,18 @@ export const esmTree = (
 	specifierStyle: SpecifierStyle,
 ): FileTree => createTree(moduleCount, specifierStyle, (_index, valueExpression) => `type Value = number;\nexport const value: Value = ${valueExpression};`);
 
+export const uniqueTsTree = (
+	moduleCount: number,
+	specifierStyle: SpecifierStyle,
+	variant: 'unique' | 'jsdoc' | 'mixed-js' = 'unique',
+): FileTree => createTree(moduleCount, specifierStyle, (index, expression) => (
+	`${variant === 'jsdoc' ? '/** @internal */\n' : ''}type Value${index} = number;\nexport const value: Value${index} = ${expression};`
+), variant === 'mixed-js');
+
 const createNonErasableModule = (syntax: NonErasableSyntax, index: number, valueExpression: string) => {
 	switch (syntax) {
+		case 'params':
+			return `class Value${index} { constructor(public readonly current: number) {} }\nexport const value = new Value${index}(${valueExpression}).current;`;
 		case 'enum':
 			return `enum Value${index} { current = ${valueExpression} }\nexport const value = Value${index}.current;`;
 		case 'namespace':
