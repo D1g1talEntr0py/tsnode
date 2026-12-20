@@ -4,8 +4,7 @@ import type { Expand } from '../../types';
 
 export type { TypeScriptVersion };
 
-/**
- * Compiler options esbuild understands, plus the path-like and enum options the parser
+/** Compiler options esbuild understands, plus the path-like and enum options the parser
  * normalizes. Anything else is passed through untouched.
  */
 export interface CompilerOptions extends NonNullable<TsconfigRaw['compilerOptions']> {
@@ -49,38 +48,23 @@ export type TypeScriptOptions = {
 export type TypeScriptConfig = Expand<TypeScriptOptions & { extends?: string | string[] }>;
 
 export type TsConfigResult = {
-	/**
-	 * The path to the tsconfig.json file
-	 */
+	/** The path to the tsconfig.json file */
 	path: string;
-
-	/**
-	 * The resolved tsconfig.json file
-	 */
+	/** The resolved tsconfig.json file */
 	config: TypeScriptOptions;
 };
 
 export type PathsMatcher = (specifier: string) => string[];
-
 export type Cache<value = unknown> = Map<string, value>;
 
 export type ParseTsconfigOptions = {
-
-	/**
-	 * Cache for file system reads (default: new `Map()`).
-	 */
+	/** Cache for file system reads (default: new `Map()`). */
 	cache?: Cache | undefined;
-
-	/**
-	 * TypeScript major version whose semantics to apply (default: `6`).
-	 */
+	/** TypeScript major version whose semantics to apply (default: `6`). */
 	typeScriptVersion?: TypeScriptVersion | undefined;
 };
 
 export type PathsMatcherOptions = {
-
-	/**
-	 * TypeScript major version whose semantics to apply (default: `6`).
-	 */
+	/** TypeScript major version whose semantics to apply (default: `6`). */
 	typeScriptVersion?: TypeScriptVersion | undefined;
 };

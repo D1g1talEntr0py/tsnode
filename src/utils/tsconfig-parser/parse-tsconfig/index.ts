@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { resolve, relative, join, dirname } from 'node:path';
 import { normalizeRelativePath } from '../utils/normalize-relative-path';
 import { toPosixPath } from '../utils/to-posix-path';
 import { readJsonc } from '../utils/read-jsonc';
@@ -7,30 +7,23 @@ import { resolveExtendsPath } from './resolve-extends-path';
 import { getTypeScriptSemantics, type TypeScriptSemanticsConfiguration } from '../utils/typescript-semantics';
 import type { CompilerOptions, TypeScriptConfig, TypeScriptOptions, Cache, ParseTsconfigOptions } from '../types';
 
-type WithImplicitBaseUrl = CompilerOptions & {
-	[implicitBaseUrlSymbol]: string;
-};
+type WithImplicitBaseUrl = CompilerOptions & { [implicitBaseUrlSymbol]: string };
 
-const pathRelative = (from: string, to: string) => normalizeRelativePath(path.relative(from, to));
+/** Resolves a path relative to a base directory and normalizes it to POSIX format.
+ * @param from - The base directory path.
+ * @param to - The target path to resolve.
+ */
+const pathRelative = (from: string, to: string) => normalizeRelativePath(relative(from, to));
 
-const filesProperties = [
-	'files',
-	'include',
-	'exclude'
-] as const;
+const filesProperties = [ 'files', 'include', 'exclude' ] as const;
+const outputFields = [ 'outDir', 'declarationDir' ] as const;
+const outputFileFields = [ 'outFile', 'tsBuildInfoFile' ] as const;
+/** Compiler options that may contain the config directory placeholder and need interpolation.
+ * @see https://github.com/microsoft/TypeScript/issues/57485#issuecomment-2027787456
+ */
+const compilerFieldsWithConfigDir = [ 'outDir', 'declarationDir', 'outFile', 'rootDir', 'baseUrl', 'tsBuildInfoFile' ] as const;
 
-const outputFields = [
-	'outDir',
-	'declarationDir'
-] as const;
-
-const outputFileFields = [
-	'outFile',
-	'tsBuildInfoFile'
-] as const;
-
-/**
- * Resolves a path from extended config to canonical form relative to parent config.
+/** Resolves a path from extended config to canonical form relative to parent config.
  * TypeScript normalizes these paths: nested/../. → .
  * Used for: baseUrl, outDir, rootDir, declarationDir
  * @param fromDirectoryPath - Directory of the extending config.
@@ -38,11 +31,10 @@ const outputFileFields = [
  * @param filePath - Path relative to the extended config.
  */
 const resolveAndRelativize = (fromDirectoryPath: string, extendsDirectoryPath: string, filePath: string) => {
-	return toPosixPath(path.relative(fromDirectoryPath, path.join(extendsDirectoryPath, filePath))) || './';
+	return toPosixPath(relative(fromDirectoryPath, join(extendsDirectoryPath, filePath))) || './';
 };
 
-/**
- * Prefixes a pattern with relative directory path without normalization.
+/** Prefixes a pattern with relative directory path without normalization.
  * TypeScript literally prefixes: nested/../. stays as nested/../.
  * Used for: files, include, exclude patterns
  * @param fromDirectoryPath - Directory of the extending config.
@@ -50,12 +42,15 @@ const resolveAndRelativize = (fromDirectoryPath: string, extendsDirectoryPath: s
  * @param pattern - File pattern from the extended config.
  */
 const prefixPattern = (fromDirectoryPath: string, extendsDirectoryPath: string, pattern: string) => {
-	const relativeDir = path.relative(fromDirectoryPath, extendsDirectoryPath);
+	const relativeDir = relative(fromDirectoryPath, extendsDirectoryPath);
 
 	// Remove leading ./ from pattern to avoid double prefix like ./some-dir/./file.ts
 	return relativeDir ? toPosixPath(`${relativeDir}/${pattern.startsWith('./') ? pattern.slice(2) : pattern}`) : pattern;
 };
 
+/** Creates a shallow copy of the given TypeScript configuration object.
+ * @param config - The TypeScript configuration to copy.
+ */
 const copyConfig = <T extends TypeScriptOptions>(config: T) => {
 	const copy = { ...config };
 
@@ -66,23 +61,36 @@ const copyConfig = <T extends TypeScriptOptions>(config: T) => {
 	return copy;
 };
 
+/** Resolves the extended TypeScript configuration.
+ * @param extendsPath - Path to the extended configuration.
+ * @param fromDirectoryPath - Directory of the extending configuration.
+ * @param circularExtendsTracker - Set to track circular references.
+ * @param semantics - TypeScript semantics configuration.
+ * @param parsedConfigs - Map of already parsed configurations.
+ * @param cache - Optional cache for resolved paths.
+ */
 const resolveExtends = (extendsPath: string, fromDirectoryPath: string, circularExtendsTracker: Set<string>, semantics: TypeScriptSemanticsConfiguration, parsedConfigs: Map<string, TypeScriptOptions>, cache?: Cache) => {
 	const resolvedExtendsPath = resolveExtendsPath(extendsPath, fromDirectoryPath, cache);
 
 	if (!resolvedExtendsPath) { throw new Error(`File '${extendsPath}' not found.`) }
 
-	if (circularExtendsTracker.has(resolvedExtendsPath)) {
-		throw new Error(`Circularity detected while resolving configuration: ${resolvedExtendsPath}`);
-	}
+	if (circularExtendsTracker.has(resolvedExtendsPath)) { throw new Error(`Circularity detected while resolving configuration: ${resolvedExtendsPath}`) }
 
 	circularExtendsTracker.add(resolvedExtendsPath);
 
-	const extendsDirectoryPath = path.dirname(resolvedExtendsPath);
+	const extendsDirectoryPath = dirname(resolvedExtendsPath);
 	const extendsConfig = _parseTsconfig(resolvedExtendsPath, semantics, cache, circularExtendsTracker, true, parsedConfigs);
+
 	delete extendsConfig.references;
 
 	const { compilerOptions } = extendsConfig;
-	if (compilerOptions) {
+	if (compilerOptions !== undefined) {
+		/** Resolves a path relative to the fromDirectoryPath, unless it starts with the configDirPlaceholder.
+		 * @param path - The path to resolve.
+		 * @returns The resolved path relative to the fromDirectoryPath.
+		 */
+		const resolvePathMapper = (path: string) => path.startsWith(configDirPlaceholder) ? path : resolveAndRelativize(fromDirectoryPath, extendsDirectoryPath, path);
+
 		const { baseUrl } = compilerOptions;
 		if (baseUrl && !baseUrl.startsWith(configDirPlaceholder)) {
 			compilerOptions.baseUrl = resolveAndRelativize(fromDirectoryPath, extendsDirectoryPath, baseUrl);
@@ -111,28 +119,28 @@ const resolveExtends = (extendsPath: string, fromDirectoryPath: string, circular
 		}
 
 		const { rootDirs } = compilerOptions;
-		if (rootDirs) {
-			compilerOptions.rootDirs = rootDirs.map(dir => (dir.startsWith(configDirPlaceholder) ? dir : resolveAndRelativize(fromDirectoryPath, extendsDirectoryPath, dir)));
-		}
+		if (rootDirs) { compilerOptions.rootDirs = rootDirs.map(resolvePathMapper) }
 
 		const { typeRoots } = compilerOptions;
-		if (typeRoots) {
-			compilerOptions.typeRoots = typeRoots.map(root => (root.startsWith(configDirPlaceholder) ? root : resolveAndRelativize(fromDirectoryPath, extendsDirectoryPath, root)));
-		}
+		if (typeRoots) { compilerOptions.typeRoots = typeRoots.map(resolvePathMapper) }
 	}
 
+	/** Resolves a path pattern relative to the fromDirectoryPath, unless it starts with the configDirPlaceholder.
+	 * @param path - The path pattern to resolve.
+	 * @returns The resolved path pattern relative to the fromDirectoryPath.
+	 */
+	const nonConfigRelativePathMapper = (path: string) => path.startsWith(configDirPlaceholder) ? path : prefixPattern(fromDirectoryPath, extendsDirectoryPath, path);
+
+	// Resolve file paths in the `filesProperties` list relative to the fromDirectoryPath, unless they start with the configDirPlaceholder.
 	for (const property of filesProperties) {
 		const filesList = extendsConfig[property];
-		if (filesList) {
-			extendsConfig[property] = filesList.map((file) => file.startsWith(configDirPlaceholder) ? file : prefixPattern(fromDirectoryPath, extendsDirectoryPath, file));
-		}
+		if (filesList) { extendsConfig[property] = filesList.map(nonConfigRelativePathMapper) }
 	}
 
 	return extendsConfig;
 };
 
-/**
- * The default `exclude` comes from the effective `outDir` and `declarationDir`,
+/** The default `exclude` comes from the effective `outDir` and `declarationDir`,
  * so it can only be derived after `extends` is merged. Deriving it in an
  * extended config would leak into the extending config as an explicit `exclude`.
  * @param tsconfigPath The path to the tsconfig file being parsed.
@@ -149,17 +157,16 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 	if (parsed) { return copyConfig(parsed) }
 
 	let config: TypeScriptConfig;
-	try {
-		config = readJsonc(tsconfigPath, cache) as TypeScriptConfig;
-	} catch (error) {
+	try { config = readJsonc(tsconfigPath, cache) as TypeScriptConfig } catch (error) {
 		throw new Error(`Cannot resolve tsconfig at path: ${tsconfigPath}`, { cause: error });
 	}
 
-	const directoryPath = path.dirname(tsconfigPath);
+	const directoryPath = dirname(tsconfigPath);
 
 	if (config.compilerOptions) {
 		const { compilerOptions } = config;
 		if (compilerOptions.paths && (!compilerOptions.baseUrl || !semantics.baseUrlResolution)) {
+			// Implicitly set the baseUrl to the directory of the tsconfig if not explicitly provided.
 			(compilerOptions as WithImplicitBaseUrl)[implicitBaseUrlSymbol] = directoryPath;
 		}
 	}
@@ -201,15 +208,13 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 
 		for (const property of normalizedPaths) {
 			const unresolvedPath = compilerOptions[property];
-			if (unresolvedPath && !unresolvedPath.startsWith(configDirPlaceholder)) {
-				compilerOptions[property] = pathRelative(directoryPath, path.resolve(directoryPath, unresolvedPath));
-			}
+			if (unresolvedPath && !unresolvedPath.startsWith(configDirPlaceholder)) { compilerOptions[property] = pathRelative(directoryPath, resolve(directoryPath, unresolvedPath)) }
 		}
 
 		for (const property of [ 'rootDirs', 'typeRoots' ] as const) {
 			const unresolvedPaths = compilerOptions[property];
 			if (unresolvedPaths) {
-				compilerOptions[property] = unresolvedPaths.map((unresolvedPath) => (unresolvedPath.startsWith(configDirPlaceholder) ? unresolvedPath : pathRelative(directoryPath, path.resolve(directoryPath, unresolvedPath))));
+				compilerOptions[property] = unresolvedPaths.map((unresolvedPath) => (unresolvedPath.startsWith(configDirPlaceholder) ? unresolvedPath : pathRelative(directoryPath, resolve(directoryPath, unresolvedPath))));
 			}
 		}
 
@@ -218,7 +223,7 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 
 			// tsc derives the default exclude from the resolved absolute output paths
 			if (outputPaths.length > 0) {
-				config.exclude = outputPaths.map((outputPath) => toPosixPath(path.resolve(directoryPath, interpolateConfigDir(outputPath, directoryPath) ?? outputPath)));
+				config.exclude = outputPaths.map((outputPath) => toPosixPath(resolve(directoryPath, interpolateConfigDir(outputPath, directoryPath) ?? outputPath)));
 			}
 		}
 	} else {
@@ -232,11 +237,9 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 	if (config.watchOptions) {
 		const { watchOptions } = config;
 
-		if (watchOptions.excludeDirectories) {
-			watchOptions.excludeDirectories = watchOptions.excludeDirectories.map((excludePath) => toPosixPath(path.resolve(directoryPath, excludePath)));
-		}
+		if (watchOptions.excludeDirectories) { watchOptions.excludeDirectories = watchOptions.excludeDirectories.map((excludePath) => toPosixPath(resolve(directoryPath, excludePath))) }
 
-		if (watchOptions.excludeFiles) { watchOptions.excludeFiles = watchOptions.excludeFiles.map((excludePath) => toPosixPath(path.resolve(directoryPath, excludePath))) }
+		if (watchOptions.excludeFiles) { watchOptions.excludeFiles = watchOptions.excludeFiles.map((excludePath) => toPosixPath(resolve(directoryPath, excludePath))) }
 
 		if (watchOptions.watchFile) { watchOptions.watchFile = watchOptions.watchFile.toLowerCase() }
 
@@ -250,23 +253,19 @@ const _parseTsconfig = (tsconfigPath: string, semantics: TypeScriptSemanticsConf
 	return config;
 };
 
+/** Interpolates the config directory placeholder in a file path.
+ * @param filePath - The file path to interpolate.
+ * @param configDir - The directory of the config file.
+ * @returns The interpolated file path if the placeholder is present, otherwise `undefined`.
+ */
 const interpolateConfigDir = (filePath: string, configDir: string) => {
-	return filePath.startsWith(configDirPlaceholder) ? toPosixPath(path.join(configDir, filePath.slice(configDirPlaceholder.length))) : undefined;
+	return filePath.startsWith(configDirPlaceholder) ? toPosixPath(join(configDir, filePath.slice(configDirPlaceholder.length))) : undefined;
 };
 
-/**
- * @see https://github.com/microsoft/TypeScript/issues/57485#issuecomment-2027787456
- * exclude paths, as it requires custom processing
+/** Normalizes compiler options based on TypeScript semantics.
+ * @param compilerOptions - The compiler options to normalize.
+ * @param semantics - The TypeScript semantics configuration to apply.
  */
-const compilerFieldsWithConfigDir = [
-	'outDir',
-	'declarationDir',
-	'outFile',
-	'rootDir',
-	'baseUrl',
-	'tsBuildInfoFile'
-] as const;
-
 const normalizeCompilerOptions = (compilerOptions: CompilerOptions, semantics: TypeScriptSemanticsConfiguration) => {
 	for (const option of semantics.removedCompilerOptions) { Reflect.deleteProperty(compilerOptions, option) }
 
@@ -310,9 +309,7 @@ const normalizeCompilerOptions = (compilerOptions: CompilerOptions, semantics: T
 	if (compilerOptions.lib) { compilerOptions.lib = compilerOptions.lib.map((library) => library.toLowerCase()) }
 };
 
-/**
- * Parses a tsconfig file at a given path
- *
+/** Parses a tsconfig file at a given path
  * @param tsconfigPath - Path to the tsconfig file.
  * @param options - Parse options.
  * @param options.cache - Cache for file system reads (default: new `Map()`).
@@ -321,9 +318,9 @@ const normalizeCompilerOptions = (compilerOptions: CompilerOptions, semantics: T
  */
 export const parseTsconfig = (tsconfigPath: string,	{ cache = new Map(), typeScriptVersion }: ParseTsconfigOptions = {}): TypeScriptOptions => {
 	const semantics = getTypeScriptSemantics(typeScriptVersion);
-	const resolvedTsconfigPath = path.resolve(tsconfigPath);
+	const resolvedTsconfigPath = resolve(tsconfigPath);
 	const config = _parseTsconfig(resolvedTsconfigPath, semantics, cache);
-	const configDir = path.dirname(resolvedTsconfigPath);
+	const configDir = dirname(resolvedTsconfigPath);
 	const pathMapper = (filePath: string) => interpolateConfigDir(filePath, configDir) ?? filePath;
 	const { compilerOptions } = config;
 
@@ -348,10 +345,8 @@ export const parseTsconfig = (tsconfigPath: string,	{ cache = new Map(), typeScr
 		}
 
 		const { paths } = compilerOptions;
-		if (paths) {
-			for (const [ name, substitutions ] of Object.entries(paths)) {
-				paths[name] = substitutions.map(pathMapper);
-			}
+		if (paths !== undefined) {
+			for (const [ name, substitutions ] of Object.entries(paths)) { paths[name] = substitutions.map(pathMapper) }
 		}
 
 		normalizeCompilerOptions(compilerOptions, semantics);

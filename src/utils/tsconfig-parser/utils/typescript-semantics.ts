@@ -43,8 +43,7 @@ const typescriptSemantics: Readonly<Record<TypeScriptVersion, TypeScriptSemantic
 	})
 });
 
-/**
- * Returns the frozen semantics table entry for a TypeScript major version.
+/** Returns the frozen semantics table entry for a TypeScript major version.
  * @param version - TypeScript major version.
  * @returns The semantics for `version`.
  */

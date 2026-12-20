@@ -200,7 +200,7 @@ describe('resolveExports', () => {
 		});
 
 		test('returns array of matched fallback paths', () => {
-			const exports = [ './a.js', { 'condition-b': './b.js' }, './c.js', { 'condition-d': './d.js', default: [ './e.js', './f.js' ] } ] as const;
+			const exports = [ './a.js', { 'condition-b': './b.js' }, './c.js', { 'condition-d': './d.js', default: [ './e.js', './f.js' ] } ];
 
 			expect(resolveExports(exports, '', [])).toStrictEqual([ './a.js', './c.js', './e.js', './f.js' ]);
 		});
@@ -213,7 +213,7 @@ describe('resolveExports', () => {
 					{ default: './dir-c/*.js' },
 					{ default: { default: [ './dir-d/*', './dir-e/*/*.js' ] } }
 				]
-			} as const;
+			};
 
 			expect(resolveExports(exports, 'file', [])).toStrictEqual([ './dir-b/file.js', './dir-c/file.js', './dir-d/file', './dir-e/file/file.js' ]);
 		});
