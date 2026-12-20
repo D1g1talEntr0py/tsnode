@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, test, vi } from 'vitest';
 import { transformSync, stripTypes } from '../src/utils/transform/index';
 import cache from '../src/utils/transform/cache';
+import { createFixture } from './utils/fixture';
 
 const base64Module = (code: string) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
@@ -76,9 +77,37 @@ describe('transform index', () => {
 		const source = 'const value: number = 1; export default value;';
 		const stripped = stripTypes(source);
 
+		expect.assert(stripped);
 		expect(stripped.code).not.toContain(': number');
 		const imported = await import(base64Module(stripped.code));
 		expect(imported.default).toBe(1);
+	});
+
+	test('avoids repeated native failures across processes without reusing stale fallback output', async () => {
+		await using fixture = await createFixture();
+		for (const expected of [1, 0]) {
+			const result = spawnSync(process.execPath, [
+				'--import', new URL('./utils/source-resolve-hook.ts', import.meta.url).href,
+				'--input-type=module', '--eval', `
+					import assert from 'node:assert/strict';
+					import module, { syncBuiltinESMExports } from 'node:module';
+					import { createLoadSync } from ${JSON.stringify(new URL('../src/hook/load.ts', import.meta.url).href)};
+					import { createData } from ${JSON.stringify(new URL('../src/hook/initialize.ts', import.meta.url).href)};
+					const strip = module.stripTypeScriptTypes;
+					let calls = 0;
+					module.stripTypeScriptTypes = (...args) => { calls++; return strip(...args); };
+					syncBuiltinESMExports();
+					const load = createLoadSync(createData({ tsconfig: false }));
+					for (const modifier of ['public', '/* comment */ readonly']) {
+						const source = 'class C { constructor(' + modifier + ' n: number) {} } export const n = new C(7).n;';
+						const result = load('file:///project/params.ts', {}, () => ({ format: 'module', source }));
+						assert.equal((await import('data:text/javascript,' + encodeURIComponent(result.source))).n, 7);
+					}
+					assert.equal(calls, ${expected});
+				`,
+			], { encoding: 'utf-8', env: { ...process.env, TMPDIR: fixture.path, TMP: fixture.path, TEMP: fixture.path, TSNODE_DISABLE_CACHE: '' } });
+			expect(result.status, result.stderr).toBe(0);
+		}
 	});
 
 	test('stripTypes uses cache for identical source text', () => {
@@ -121,9 +150,9 @@ describe('transform index', () => {
 	test('stripTypes distinguishes sources that collided under FNV', () => {
 		const lookup = vi.spyOn(cache, 'get');
 		try {
-			expect(stripTypes('costarring;').code).toBe('costarring;');
-			expect(stripTypes('liquid;').code).toBe('liquid;');
-			expect(stripTypes('costarring;').code).toBe('costarring;');
+			expect(stripTypes('costarring;')?.code).toBe('costarring;');
+			expect(stripTypes('liquid;')?.code).toBe('liquid;');
+			expect(stripTypes('costarring;')?.code).toBe('costarring;');
 			expect(new Set(lookup.mock.calls.map(([key]) => key)).size).toBe(1);
 		} finally { lookup.mockRestore() }
 	});
@@ -146,7 +175,7 @@ describe('transform index', () => {
 			const source = 'export const fresh: number = 5;';
 			stripTypes(source);
 			cache.set(lookup.mock.calls.at(-1)![0], { code: 'wrong;' });
-			expect(stripTypes(source).code).toContain('fresh');
+			expect(stripTypes(source)?.code).toContain('fresh');
 			transformSync(source, 'identity.ts');
 			cache.set(lookup.mock.calls.at(-1)![0], { code: 'wrong;' });
 			expect(transformSync(source, 'identity.ts').code).toContain('fresh');

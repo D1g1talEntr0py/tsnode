@@ -1,19 +1,22 @@
-import path from 'node:path';
+import { join } from 'node:path';
 import { noop, encoding } from '../constants';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { chmod, unlink, mkdir, readdir, rm, writeFile, stat, readFile } from 'node:fs/promises';
 import { Json, type JsonDecoder } from '../json';
 import { tmpdir, legacyTempDirs } from '../temporary-directory';
-import type { Transformed } from '../../types';
+import type { SourceMap, Transformed } from '../../types';
 
 type RequestIdentity = string[] | string;
-type Cache<T> = {
+
+interface Cache<T> {
 	get: (key: string, identity?: RequestIdentity) => T | undefined;
+	getAsync: (key: string, identity?: RequestIdentity) => Promise<T | undefined>;
 	set: (key: string, value: T) => Cache<T>;
 	has: (key: string) => boolean;
 	clear: () => void;
-};
-export type CachedTransform = Transformed & { identity?: RequestIdentity };
+}
+
+export type CachedTransform = (Transformed | { unsupported: true; code?: never }) & { identity?: RequestIdentity };
 
 /**
  * Bounds retained heap usage. Independent of how much is persisted to disk.
@@ -41,14 +44,11 @@ const maxDiskCacheWrites = 2000;
 const maxCacheAgeMs = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Minimum interval between disk sweeps.
- *
- * Maintenance costs one `readdir` plus a `stat` per cache entry, and it holds
- * the event loop open until it finishes. Running it on every process made
- * startup scale with cache directory size (~29ms -> ~88ms at 1500 entries).
- * The marker file below reduces that to once per day per cache directory.
+ * A complete sweep runs at most daily. Limit the stat calls that can keep
+ * a short-lived runner open; the next process resumes after the last name.
  */
 const minSweepIntervalMs = 24 * 60 * 60 * 1000;
+const sweepBatchSize = 128;
 
 /**
  * Maximum concurrency for sweeping the cache directory. The sweep is I/O bound, so a higher concurrency is better than a lower one, but too high and the OS will
@@ -63,15 +63,19 @@ const maxSweepConcurrency = 16;
 /** Records when the last sweep ran. Not a cache entry; excluded from expiry. */
 const sweepMarkerName = '.last-sweep';
 
+/** Executes a task on each value in the array concurrently, up to the specified concurrency limit.
+ * @param values The array of values to process.
+ * @param concurrency The maximum number of concurrent tasks.
+ * @param task The async task to execute for each value.
+ */
 export const forEachConcurrent = async <T>(values: T[], concurrency: number, task: (value: T) => Promise<void>) => {
-	if (!Number.isInteger(concurrency) || concurrency < 1) {
-		throw new RangeError(`Concurrency must be a positive integer, got ${concurrency}`);
-	}
+	if (!Number.isInteger(concurrency) || concurrency < 1) { throw new RangeError(`Concurrency must be a positive integer, got ${concurrency}`) }
 
 	const iterator = values.values();
 	const worker = async () => {
 		while (true) {
 			const next = iterator.next();
+
 			if (next.done) { return }
 
 			await task(next.value);
@@ -81,8 +85,7 @@ export const forEachConcurrent = async <T>(values: T[], concurrency: number, tas
 	await Promise.all(Array.from({ length: Math.min(concurrency, values.length) }, worker));
 };
 
-/**
- * A file-based cache that also keeps entries in memory for fast access.
+/** A file-based cache that also keeps entries in memory for fast access.
  * Implements the `Cache<T>` interface.
  */
 class FileCache<T extends CachedTransform> implements Cache<T> {
@@ -125,8 +128,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		this.#decode = decoder;
 	}
 
-	/**
-	 * Returns the cached value for the given key, or undefined if the key is not in the cache.
+	/** Returns the cached value for the given key, or undefined if the key is not in the cache.
 	 * If the key is not in the memory cache, it will attempt to read it from disk.
 	 * If the key is found on disk, it will be loaded into memory and returned.
 	 * @param key The key to look up in the cache.
@@ -137,8 +139,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return this.#getLocal(key, identity) ?? this.#acceptDiskHit(key, this.#readDiskEntry(key, identity));
 	}
 
-	/**
-	 * Returns the cached value for the given key, or undefined if the key is not in the cache.
+	/** Returns the cached value for the given key, or undefined if the key is not in the cache.
 	 * If the key is not in the memory cache, it will attempt to read it from disk asynchronously.
 	 * If the key is found on disk, it will be loaded into memory and returned.
 	 * @param key The key to look up in the cache.
@@ -149,8 +150,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return this.#getLocal(key, identity) ?? this.#acceptDiskHit(key, await this.#readDiskEntryAsync(key, identity));
 	}
 
-	/**
-	 * Sets the cached value for the given key. If the cache exceeds the maximum number of entries, the oldest entry will be removed.
+	/** Sets the cached value for the given key. If the cache exceeds the maximum number of entries, the oldest entry will be removed.
 	 * If the cache is not disabled, the value will also be written to disk asynchronously.
 	 * @param key The key to set in the cache.
 	 * @param value The value to set in the cache.
@@ -159,7 +159,9 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 	set(key: string, value: T) {
 		const { identity, ...result } = value;
 		const serialized = identity ? `{"identity":${typeof identity === 'string' ? identity : Json.serialize(identity)},"value":${Json.serialize(result)}}` : Json.serialize(value);
+
 		if (serialized === undefined) { throw new TypeError('Cache value must serialize to JSON') }
+
 		const bytes = Buffer.byteLength(serialized, encoding);
 
 		this.#setMemory(key, value, bytes);
@@ -174,9 +176,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		if (value && bytes <= maxRetainedBytes && this.#diskCacheWrites < maxDiskCacheWrites) {
 			this.#diskCacheWrites += 1;
 
-			if (this.#pendingWrites.size >= maxPendingWriteEntries || this.#pendingWriteBytes + bytes > maxRetainedBytes) {
-				this.#flushPendingWritesSync();
-			}
+			if (this.#pendingWrites.size >= maxPendingWriteEntries || this.#pendingWriteBytes + bytes > maxRetainedBytes) { this.#flushPendingWritesSync() }
 
 			this.#pendingWrites.set(key, { serialized, bytes });
 			this.#pendingWriteBytes += bytes;
@@ -204,28 +204,20 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 	}
 
 	/**
-	 * Returns true at most once per `minSweepIntervalMs`. The marker is written
-	 * before sweeping so concurrent processes don't all sweep at once.
-	 * @returns True if the sweep was claimed, false if it was already claimed by another process.
+	 * An empty marker records a completed sweep. A nonempty marker is the
+	 * last filename visited, so deletions cannot shift the next batch.
+	 * @returns The cursor, or undefined when maintenance is not due.
 	 */
-	async #claimSweep() {
-		const markerPath = path.join(this.#cacheDirectory, sweepMarkerName);
+	async #sweepCursor() {
+		const markerPath = join(this.#cacheDirectory, sweepMarkerName);
 
 		try {
-			const { mtimeMs } = await stat(markerPath);
-			if (Date.now() - mtimeMs < minSweepIntervalMs) { return false }
-		} catch {
-			// No marker yet: first sweep for this cache directory.
-		}
+			const { mtimeMs, size } = await stat(markerPath);
+			if (size > 0) { return await readFile(markerPath, encoding) }
+			if (Date.now() - mtimeMs < minSweepIntervalMs) { return undefined }
+		} catch { /* First sweep or interrupted marker update. */ }
 
-		try {
-			await this.#ensureCacheDirectory();
-			await writeFile(markerPath, '');
-		} catch {
-			return false;
-		}
-
-		return true;
+		return '';
 	}
 
 	/**
@@ -236,32 +228,33 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		if (this.#maintenanceScheduled) { return }
 
 		this.#maintenanceScheduled = true;
-		// Detached from any await chain, so failures must not escape as an
-		// unhandled rejection. Maintenance is best-effort; it stays "scheduled"
-		// on failure so a broken cache directory isn't retried every disk hit.
+
+		/** Performs a maintenance sweep of the cache directory, removing expired entries and old cache directories.
+		 * Detached from any await chain, so failures must not escape as an unhandled rejection.
+		 * Maintenance is best-effort; it stays "scheduled" on failure so a broken cache directory isn't retried every disk hit.
+		 */
 		setImmediate(() => {
 			void (async () => {
 				try {
-					if (!await this.#claimSweep()) { return }
+					const cursor = await this.#sweepCursor();
+					if (cursor === undefined) { return }
 
-					await this.#expireDiskCache();
-					await this.#removeOldCacheDirectories();
+					await this.#expireDiskCache(cursor);
+					if (!cursor) { await this.#removeOldCacheDirectories() }
 				} catch { /* ignored */ }
 			})();
 		});
 	}
 
-	/**
-	 * Returns the file path for the given cache key. The file path is based on the cache directory and the key.
+	/** Returns the file path for the given cache key. The file path is based on the cache directory and the key.
 	 * @param key The cache key to get the file path for.
 	 * @returns The file path for the given cache key.
 	 */
 	#cacheFilePath(key: string) {
-		return path.join(this.#cacheDirectory, key);
+		return join(this.#cacheDirectory, key);
 	}
 
-	/**
-	 * Ensures that the cache directory exists. If it does not exist, it will be created.
+	/** Ensures that the cache directory exists. If it does not exist, it will be created.
 	 * @returns A promise that resolves when the cache directory is ready.
 	 */
 	#ensureCacheDirectory() {
@@ -270,12 +263,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 			this.#cacheDirectoryExists = undefined;
 			this.#cacheDirectoryReady = mkdir(this.#cacheDirectory, { recursive: true, mode: 0o700 })
 				.then(async () => {
-					try {
-						await chmod(this.#cacheDirectory, 0o700);
-					} catch {
-						// Best-effort: a lock down failure should not break cache setup on
-						// filesystems or platforms that reject chmod for the temp dir.
-					}
+					try { await chmod(this.#cacheDirectory, 0o700) } catch { /* Best-effort: a lock down failure should not break cache setup on filesystems or platforms that reject chmod for the temp dir. */ }
 				})
 				.then(noop);
 		}
@@ -285,8 +273,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return this.#cacheDirectoryReady!;
 	}
 
-	/**
-	 * Ensures that the cache directory exists synchronously. If it does not exist, it will be created.
+	/** Ensures that the cache directory exists synchronously. If it does not exist, it will be created.
 	 * This is used for synchronous operations that need to ensure the cache directory exists before proceeding.
 	 */
 	#ensureCacheDirectorySync() {
@@ -298,15 +285,10 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 			this.#cacheDirectoryExists = true;
 		}
 
-		try {
-			chmodSync(this.#cacheDirectory, 0o700);
-		} catch {
-			// Best-effort on platforms/filesystems that reject chmod for temp dirs.
-		}
+		try { chmodSync(this.#cacheDirectory, 0o700) } catch { /* Best-effort on platforms/filesystems that reject chmod for temp dirs. */ }
 	}
 
-	/**
-	 * Returns true if the cache directory exists and is readable. If the cache directory does not exist, it will be created.
+	/** Returns true if the cache directory exists and is readable. If the cache directory does not exist, it will be created.
 	 * @returns True if the cache directory exists and is readable, false otherwise.
 	 */
 	#canReadDisk() {
@@ -314,21 +296,23 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 
 		if (existsSync(this.#cacheDirectory)) {
 			this.#cacheDirectoryExists = true;
+
 			return true;
 		}
 
 		this.#cacheDirectoryWasMissing = true;
+
 		return false;
 	}
 
-	/**
-	 * Sets the cached value for the given key in memory. If the cache exceeds the maximum number of entries, the oldest entry will be removed.
+	/** Sets the cached value for the given key in memory. If the cache exceeds the maximum number of entries, the oldest entry will be removed.
 	 * @param key The key to set in the cache.
 	 * @param value The value to set in the cache.
 	 * @param bytes The serialized value size in bytes.
 	 */
 	#setMemory(key: string, value: T, bytes: number) {
 		const previous = this.#memoryCache.get(key);
+
 		if (previous) {
 			this.#memoryCacheBytes -= previous.bytes;
 			this.#memoryCache.delete(key);
@@ -346,23 +330,29 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		this.#memoryCacheBytes += bytes;
 	}
 
-	/**
-	 * Shared by `get`/`getAsync`: memory, then not-yet-flushed writes.
+	/** Shared by `get`/`getAsync`: memory, then not-yet-flushed writes.
 	 * @param key The key to retrieve from the cache.
 	 * @returns The cached value if found, otherwise undefined.
 	 * @param identity Exact request fields required for a verified hit.
 	 */
 	#getLocal(key: string, identity?: RequestIdentity) {
 		const memoryCacheHit = this.#memoryCache.get(key);
-		if (memoryCacheHit && (!identity || (typeof identity === 'string' ? memoryCacheHit.value.identity === identity : Array.isArray(memoryCacheHit.value.identity) && memoryCacheHit.value.identity.length === identity.length && identity.every((part, index) => part === memoryCacheHit.value.identity![index])))) { return memoryCacheHit.value }
 
-		// Queued but not yet on disk: reading the file would fail and the entry
-		// would be discarded as corrupt.
+		// Check memory cache first
+		// TODO: Clean up identity comparison logic for readability.
+		if (memoryCacheHit && (!identity || (typeof identity === 'string' ? memoryCacheHit.value.identity === identity : Array.isArray(memoryCacheHit.value.identity) && memoryCacheHit.value.identity.length === identity.length && identity.every((part, index) => part === memoryCacheHit.value.identity![index])))) {
+			return memoryCacheHit.value;
+		}
+
+		// Queued but not yet on disk: reading the file would fail and the entry would be discarded as corrupt.
 		const pending = this.#pendingWrites.get(key);
+
 		if (pending !== undefined) {
 			const pendingHit = this.#decodeEntry(pending.serialized, identity);
+
 			if (pendingHit !== undefined) {
 				this.#setMemory(key, pendingHit, pending.bytes);
+
 				return pendingHit;
 			}
 		}
@@ -370,8 +360,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return undefined;
 	}
 
-	/**
-	 * Verifies the request header before decoding the transformed payload.
+	/** Verifies the request header before decoding the transformed payload.
 	 * @param serialized Complete disk or pending payload.
 	 * @param identity Exact request fields required for a verified hit.
 	 */
@@ -389,8 +378,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return result;
 	}
 
-	/**
-	 * Loads a disk hit into memory and schedules maintenance. Returns the cached value if found, otherwise undefined.
+	/** Loads a disk hit into memory and schedules maintenance. Returns the cached value if found, otherwise undefined.
 	 * @param key The key to retrieve from the cache.
 	 * @param cachedResult The cached value retrieved from disk.
 	 * @returns The cached value if found, otherwise undefined.
@@ -400,14 +388,13 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 
 		// Load it into memory
 		this.#setMemory(key, cachedResult.value, cachedResult.bytes);
+
 		if (!this.#cacheDirectoryWasMissing) { this.#scheduleMaintenance() }
 
 		return cachedResult.value;
 	}
 
-	/**
-	 * Reads and parses one entry from disk.
-	 *
+	/** Reads and parses one entry from disk.
 	 * Invalid entries are misses; deleting them could race an atomic replacement.
 	 * @param key The key to retrieve from the cache.
 	 * @returns The cached value if found, otherwise undefined.
@@ -417,6 +404,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		if (!this.#canReadDisk()) { return undefined }
 
 		const filePath = this.#cacheFilePath(key);
+
 		if (this.#cacheDirectoryWasMissing && !existsSync(filePath)) { return undefined }
 
 		try {
@@ -426,13 +414,10 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 			if (decoded === undefined) { throw new TypeError('Invalid cache entry') }
 
 			return { value: decoded, bytes: Buffer.byteLength(serialized, encoding) };
-		} catch {
-			return undefined;
-		}
+		} catch { return undefined }
 	}
 
-	/**
-	 * Reads and parses one entry from disk asynchronously.
+	/** Reads and parses one entry from disk asynchronously.
 	 * @param key The key to retrieve from the cache.
 	 * @returns The cached value if found, otherwise undefined.
 	 * @param identity Exact request fields required for a verified hit.
@@ -445,12 +430,11 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		try {
 			const serialized = await readFile(filePath, encoding);
 			const decoded = this.#decodeEntry(serialized, identity);
+
 			if (decoded === undefined) { throw new TypeError('Invalid cache entry') }
 
 			return { value: decoded, bytes: Buffer.byteLength(serialized, encoding) };
-		} catch {
-			return undefined;
-		}
+		} catch { return undefined }
 	}
 
 	/** Schedules a flush of pending writes to disk. If a flush is already scheduled, this does nothing. */
@@ -460,6 +444,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		if (this.#flushScheduled) { return }
 
 		this.#flushScheduled = true;
+
 		setImmediate(() => {
 			this.#flushScheduled = false;
 			void this.#flushPendingWrites();
@@ -475,9 +460,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		process.once('exit', () => this.#flushPendingWritesSync());
 	}
 
-	/**
-	 * Drains queued entries.
-	 *
+	/** Drains queued entries.
 	 * Writes are synchronous by design. Batches normally wait for `setImmediate`,
 	 * but overflow drains during loading to bound retention without losing entries.
 	 * Making writes async only added libuv thread pool dispatch overhead, which
@@ -487,9 +470,8 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 	#flushPendingWrites() {
 		this.#flushPendingWritesSync();
 
-		// Deliberately no sweep here: entries written moments ago are the freshest
-		// in the cache, and getting them all cost ~10ms per cold run. Maintenance
-		// is driven by disk hits instead, where stale entries actually accumulate.
+		// Deliberately no sweep here: entries written moments ago are the freshest in the cache, and getting them all
+		// cost ~10ms per cold run. Maintenance is driven by disk hits instead, where stale entries actually accumulate.
 		return Promise.resolve();
 	}
 
@@ -498,14 +480,11 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		if (this.#pendingWrites.size === 0) { return }
 
 		const queued = [...this.#pendingWrites];
+
 		this.#pendingWrites.clear();
 		this.#pendingWriteBytes = 0;
 
-		try {
-			this.#ensureCacheDirectorySync();
-		} catch {
-			return;
-		}
+		try { this.#ensureCacheDirectorySync() } catch { return }
 
 		for (const [ key, { serialized, bytes } ] of queued) {
 			const filePath = this.#cacheFilePath(key);
@@ -521,9 +500,12 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 
 				if (written !== bytes) {
 					const buffer = Buffer.from(serialized, encoding);
+
 					while (written < bytes) {
 						const progress = writeSync(descriptor, buffer, written, bytes - written);
+
 						if (progress === 0) { throw new Error('Incomplete cache write') }
+
 						written += progress;
 					}
 				}
@@ -540,29 +522,31 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		}
 	}
 
-	/**
-	 * Sweeps entries untouched for longer than `maxCacheAgeMs`. Entry age comes
+	/** Sweeps entries untouched for longer than `maxCacheAgeMs`. Entry age comes
 	 * from the filesystem's mtime rather than a timestamp encoded in the file
 	 * name, which is what lets lookups be a direct read.
+	 * @param cursor Last name from the previous batch, or empty for a new sweep.
 	 */
-	async #expireDiskCache() {
-		let fileNames: string[];
-		try { fileNames = await readdir(this.#cacheDirectory) } catch { return }
+	async #expireDiskCache(cursor: string) {
+		const fileNames = (await readdir(this.#cacheDirectory)).filter(name => name !== sweepMarkerName && name > cursor).sort();
+		const batch = fileNames.slice(0, sweepBatchSize);
+		await this.#ensureCacheDirectory();
 
 		const expiredBefore = Date.now() - maxCacheAgeMs;
 
-		await forEachConcurrent(fileNames, maxSweepConcurrency, async (fileName) => {
-			if (fileName === sweepMarkerName) { return }
-
-			const filePath = path.join(this.#cacheDirectory, fileName);
+		await forEachConcurrent(batch, maxSweepConcurrency, async (fileName) => {
+			const filePath = join(this.#cacheDirectory, fileName);
 			try {
-				if ((await stat(filePath)).mtimeMs < expiredBefore) { await unlink(filePath) }
-			} catch { /* ignored */ }
+				const stats = statSync(filePath, { throwIfNoEntry: false });
+				if (stats && stats.mtimeMs < expiredBefore) { await unlink(filePath) }
+			} catch { /* Best effort: another process may have removed it. */ }
 		});
+
+		// Leave interrupted batches eligible for retry.
+		await writeFile(join(this.#cacheDirectory, sweepMarkerName), fileNames.length > sweepBatchSize ? batch.at(-1)! : '');
 	}
 
-	/**
-	 * Removes a cache directory and all its contents. Used to clean up superseded cache directories.
+	/** Removes a cache directory and all its contents. Used to clean up superseded cache directories.
 	 * @param directory The cache directory to remove.
 	 * @returns A promise that resolves when the cache directory is removed.
 	 */
@@ -570,9 +554,7 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 		return rm(directory, { recursive: true, force: true }).catch(noop);
 	}
 
-
-	/**
-	 * Removes superseded cache directories. This is a best-effort operation; failures are ignored and the directories will be retried on the next maintenance sweep.
+	/** Removes superseded cache directories. This is a best-effort operation; failures are ignored and the directories will be retried on the next maintenance sweep.
 	 * @returns A promise that resolves when the old cache directories are removed.
 	 */
 	async #removeOldCacheDirectories() {
@@ -580,35 +562,59 @@ class FileCache<T extends CachedTransform> implements Cache<T> {
 	}
 }
 
+/** Checks if a value is an array of strings.
+ * @param value The value to check.
+ * @returns `true` if the value is an array of strings, otherwise `false`.
+ */
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 
+/** Checks if a value is a record (plain object).
+ * @param value The value to check.
+ * @returns `true` if the value is a record, otherwise `false`.
+ */
 const isRecord = (value: unknown): value is Record<PropertyKey, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-const decodeSourceMap = (value: unknown): Transformed['map'] => {
+/** Decodes a source map from an unknown value.
+ * @param value The value to decode.
+ * @returns The decoded source map if valid, otherwise `undefined`.
+ */
+const decodeSourceMap = (value: unknown): SourceMap | undefined => {
 	if (!isRecord(value)) { return undefined }
 
 	const version = value['version'];
 	const sources = value['sources'];
 	const names = value['names'];
 	const mappings = value['mappings'];
-	const sourcesContent = value['sourcesContent'];
-	const sourceRoot = value['sourceRoot'];
-	const file = value['file'];
 	if (typeof version !== 'number' || !isStringArray(sources) || !isStringArray(names) || typeof mappings !== 'string') { return undefined }
+
+	const sourcesContent = value['sourcesContent'];
 	if (sourcesContent !== undefined && !isStringArray(sourcesContent)) { return undefined }
+
+	const sourceRoot = value['sourceRoot'];
 	if (sourceRoot !== undefined && typeof sourceRoot !== 'string') { return undefined }
+
+	const file = value['file'];
 	if (file !== undefined && typeof file !== 'string') { return undefined }
 
 	const sourceMap: NonNullable<Transformed['map']> = { version, sources, names, mappings };
+
 	if (sourcesContent !== undefined) { sourceMap.sourcesContent = sourcesContent }
+
 	if (sourceRoot !== undefined) { sourceMap.sourceRoot = sourceRoot }
+
 	if (file !== undefined) { sourceMap.file = file }
 
 	return sourceMap;
 };
 
+/** Decodes a transformed value from an unknown value.
+ * @param value The value to decode.
+ * @returns The decoded cached transform if valid, otherwise `undefined`.
+ */
 const decodeTransformed = (value: unknown): CachedTransform | undefined => {
 	if (!isRecord(value)) { return undefined }
+
+	if (value['unsupported'] === true && value['code'] === undefined) { return { unsupported: true } }
 
 	const code = value['code'];
 
@@ -635,7 +641,7 @@ const decodeTransformed = (value: unknown): CachedTransform | undefined => {
 	return transformed;
 };
 
-const disabledCache: Cache<CachedTransform> & { getAsync: (key: string) => Promise<undefined> } = {
+const disabledCache: Cache<CachedTransform> = {
 	get: (_key: string) => undefined,
 	getAsync: (_key: string) => Promise.resolve(undefined),
 	set: (_key: string, _value: CachedTransform) => disabledCache,

@@ -1,19 +1,19 @@
 /**
  * Creates a "branded" type with nominal typing.
- * This adds a unique, non-existent property to 'T' to make it
+ * This adds a unique, non-existent property to 'BaseType' to make it
  * incompatible with other types that are structurally the same.
  *
- * @template T - The base type to brand
- * @template U - The brand identifier (symbol type or any other type)
+ * @template BaseType - The base type to brand
+ * @template Tag - A readable brand identifier
  *
- * @example Symbol brands (stronger nominal typing):
- * declare const PathSymbol: unique symbol;
- * type Path = Brand<string, typeof PathSymbol>;
+ * @example
+ * type Path = Brand<BaseType, 'Path'>;
  *
  * @example Generic brands:
  * type JsonString<T> = Brand<string, T>;
  */
-type Brand<T, U> = U extends symbol ? T & { readonly [K in U]: true } : T & { readonly __brand: U };
+declare const BrandTag: unique symbol;
+type Brand<BaseType, Tag> = BaseType & { readonly [BrandTag]: Tag };
 
 type Replacer = ((key: string, value: unknown) => unknown) | (number | string)[] | null;
 
@@ -24,14 +24,12 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 
 /** A utility class for JSON serialization and deserialization. */
 export class Json {
-	/**
-	 * Parse a JSON string without claiming a decoded shape.
+	/** Parse a JSON string without claiming a decoded shape.
 	 * @param jsonString The JSON string to parse.
 	 */
 	static parse: <T = JsonValue>(jsonString: string, transformer?: (key: string, value: unknown) => unknown) => T = JSON.parse;
 
-	/**
-	 * Parse and decode a JSON string.
+	/** Parse and decode a JSON string.
 	 * @param jsonString The JSON string to parse.
 	 * @param decoder Validates and converts the parsed value.
 	 */
@@ -39,8 +37,7 @@ export class Json {
 		return decoder(Json.parse(jsonString));
 	}
 
-	/**
-	 * Serialize an object of type T into a JSON string.
+	/** Serialize an object of type T into a JSON string.
 	 * @param data The object to serialize.
 	 * @returns The branded JSON string representing the serialized object.
 	 */

@@ -159,6 +159,28 @@ describe('load hook integration', () => {
 		expect(result).toEqual({ decorated: 'Decorated', color: 'red', nested: 9 });
 	});
 
+	test('preserves TypeScript 7.1 source phase imports on native-strip and esbuild paths', async () => {
+		const sourceImports = 'import source staticModule from \'./empty.wasm\';\nconst dynamicModule = await import.source(\'./empty.wasm\');\n';
+		await using fixture = await createProjectFixture({
+			'empty.wasm': '\0asm\x01\0\0\0',
+			'erasable.ts': `${sourceImports}export const loaded: boolean = staticModule instanceof WebAssembly.Module && staticModule === dynamicModule;\n`,
+			'enum.ts': `${sourceImports}enum State { Loaded = 'loaded' }\nexport const loaded = staticModule instanceof WebAssembly.Module && staticModule === dynamicModule ? State.Loaded : undefined;\n`,
+			'entry.ts': '',
+		});
+		const urls = ['erasable.ts', 'enum.ts'].map(name => pathToFileURL(`${fixture.path}/${name}`).href);
+		const result = await runNode(`
+			import { register } from ${Json.serialize(apiPath('register'))};
+			const handle = register({ tsconfig: false });
+			try {
+				const erasable = await import(${Json.serialize(urls[0])});
+				const enumeration = await import(${Json.serialize(urls[1])});
+				console.log(JSON.stringify({ erasable: erasable.loaded, enumeration: enumeration.loaded }));
+			} finally { handle.unregister(); }
+		`, fixture.path);
+
+		expect(result).toEqual({ erasable: true, enumeration: 'loaded' });
+	});
+
 	test('strips erasable TypeScript syntax in a real child process', async () => {
 		await using fixture = await createProjectFixture({
 			'entry.ts': 'const value: number = 40;\nexport const answer: number = value + 2;\n',

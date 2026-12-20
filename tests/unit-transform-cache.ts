@@ -29,6 +29,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 		chmod: vi.fn(actual.chmod.bind(actual)),
 		readFile: vi.fn(actual.readFile.bind(actual)),
 		stat: vi.fn(actual.stat.bind(actual)),
+		unlink: vi.fn(actual.unlink),
 	};
 });
 
@@ -383,25 +384,51 @@ describe('transform cache', () => {
 		expect(fs.readFileSync(filePath, 'utf-8')).toBe(Json.serialize(value));
 	});
 
-	test('expires old disk entries during maintenance', async () => {
-		vi.resetModules();
-		const { default: freshCache } = await import('../src/utils/transform/cache');
-		const oldKey = `expired-${randomUUID()}`;
-		const freshKey = `fresh-${randomUUID()}`;
-		const oldPath = trackPath(cacheFilePath(oldKey));
-		const freshPath = trackPath(cacheFilePath(freshKey));
-		const oldValue = { code: 'export const oldValue = true;' };
+	test('resumes bounded maintenance and keeps the previous cursor until all deletions finish', async () => {
+		const directory = trackPath(cacheFilePath(`sweep-${randomUUID()}`));
+		fs.mkdirSync(directory);
+		const freshPath = path.join(directory, 'fresh');
 		const freshValue = { code: 'export const freshValue = true;' };
-		const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-
-		fs.writeFileSync(oldPath, Json.serialize(oldValue)!);
 		fs.writeFileSync(freshPath, Json.serialize(freshValue)!);
-		utimesSync(oldPath, oldTime, oldTime);
+		const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+		for (let index = 0; index < 200; index += 1) {
+			const oldPath = path.join(directory, `expired-${index}`);
+			fs.writeFileSync(oldPath, '');
+			utimesSync(oldPath, oldTime, oldTime);
+		}
 
-		expect(freshCache.get(freshKey)).toEqual(freshValue);
-		await expect.poll(() => fs.existsSync(oldPath), { timeout: 1_000 }).toBe(false);
-		expect(fs.existsSync(freshPath)).toBe(true);
-		freshCache.clear();
+		vi.resetModules();
+		vi.doMock('../src/utils/temporary-directory', () => ({ tmpdir: directory, legacyTempDirs: [] }));
+		const remaining = () => fs.readdirSync(directory).filter(name => name.startsWith('expired-')).length;
+		const marker = path.join(directory, '.last-sweep');
+		const readCursor = () => fs.readFileSync(marker, 'utf-8');
+		try {
+			const first = await import('../src/utils/transform/cache');
+			expect(first.default.get('fresh')).toEqual(freshValue);
+			await expect.poll(remaining).toBe(72);
+			await expect.poll(readCursor).toMatch(/^expired-/);
+			const cursor = readCursor();
+			vi.resetModules();
+			const second = await import('../src/utils/transform/cache');
+			const pending = Promise.withResolvers<void>();
+			vi.mocked(fsPromises.unlink).mockImplementationOnce(async filePath => {
+				await pending.promise;
+				await fs.promises.unlink(filePath);
+			});
+			try {
+				expect(second.default.get('fresh')).toEqual(freshValue);
+				await expect.poll(remaining).toBe(1);
+				expect(readCursor()).toBe(cursor);
+			} finally {
+				pending.resolve();
+			}
+			await expect.poll(readCursor).toBe('');
+			expect(remaining()).toBe(0);
+			expect(fs.existsSync(freshPath)).toBe(true);
+		} finally {
+			vi.doUnmock('../src/utils/temporary-directory');
+			vi.resetModules();
+		}
 	});
 
 	test.each([ 'sync', 'async' ])('does not unlink a replacement after an interleaved corrupt %s read', async mode => {

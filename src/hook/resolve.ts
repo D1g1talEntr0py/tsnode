@@ -7,9 +7,11 @@ import { ensureParsedTsconfig } from './initialize';
 import { getFormatFromFileUrl, namespaceQuery, getNamespace, getModuleRequest } from './utils';
 import { fileUrlPrefix, nodeModulesPath, tsExtensionsPattern, isDirectoryPattern, isRelativePath, isFilePath } from '../utils/path-utils';
 import type { HookData } from '../types';
-import type { ResolveHookContext, ResolveHookSync } from 'node:module';
+import type { ResolveHookContext, ResolveHookSync, ResolveFnOutput } from 'node:module';
 
 type NextResolveSync = Parameters<ResolveHookSync>[2];
+type RequestContext = { specifier: string, requestNamespace: string | undefined, parentURL: string | undefined };
+type RequestSpecifierComponents = [string, string | undefined, string | undefined];
 
 const tsnodeProtocol = 'tsnode://';
 const explicitRuntimeFilePattern = /\.(?:js|json)($|\?)/;
@@ -23,8 +25,7 @@ const tsExtensions = Object.create(null) as Record<string, string[]>;
 tsExtensions['.js'] = [ '.ts', '.tsx', '.js', '.jsx' ];
 tsExtensions['.jsx'] = [ '.tsx', '.ts', '.jsx', '.js' ];
 
-/**
- * Splits a file path into the pathname and query string components.
+/** Splits a file path into the pathname and query string components.
  * @param value The file path to split.
  * @returns A tuple containing the pathname and query string.
  */
@@ -34,8 +35,7 @@ const splitPathQuery = (value: string) => {
 	return queryIndex === -1 ? [ value, '' ] as const : [ value.slice(0, queryIndex), value.slice(queryIndex) ];
 };
 
-/**
- * Maps a given file path to possible extensions based on TypeScript and JavaScript conventions.
+/** Maps a given file path to possible extensions based on TypeScript and JavaScript conventions.
  * @param filePath The file path to map extensions for.
  * @returns An array of file paths with mapped extensions. Or an empty array if no extensions could be mapped.
  */
@@ -49,9 +49,7 @@ const mapExtensions = (filePath: string) => {
 	const tryExtensions = tsExtensions[extension];
 
 	if (tryExtensions) {
-		for (const mappedExtension of tryExtensions) {
-			tryPaths.push(pathname.slice(0, -extension.length) + mappedExtension + pathQuery);
-		}
+		for (const mappedExtension of tryExtensions) { tryPaths.push(pathname.slice(0, -extension.length) + mappedExtension + pathQuery) }
 
 		return tryPaths;
 	}
@@ -63,31 +61,38 @@ const mapExtensions = (filePath: string) => {
 	return tryPaths;
 };
 
+/** Checks if a specifier is a TypeScript path alias.
+ * @param specifier The module specifier to check.
+ * @returns True if the specifier is a TypeScript path alias, false otherwise.
+ */
 const isTsconfigPathAliasSpecifier = (specifier: string) => !isFilePath(specifier) && !urlLikeSpecifierPattern.test(specifier);
 
+/** Retrieves the error code from an error object if available.
+ * @param error The error object to extract the code from.
+ * @returns The error code as a string if present, undefined otherwise.
+ */
 const getErrorCode = (error: unknown) => error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 
-const getMissingPathFromNotFound = (error: Error) => {
-	if ('url' in error && typeof error.url === 'string') { return error.url }
-	return undefined;
-};
+/** Retrieves the missing path from a "not found" error if available.
+ * @param error The error object to extract the missing path from.
+ * @returns The missing path as a string if present, undefined otherwise.
+ */
+const getMissingPathFromNotFound = (error: Error) => 'url' in error && typeof error.url === 'string' ? error.url : undefined;
 
-/**
- * Checks if a module was found based on the error code.
+/** Checks if a module was found based on the error code.
  * @param code The error code to check.
  * @returns True if the module was found, false otherwise.
  */
 const isModuleFound = (code: string | undefined) => code !== 'ERR_MODULE_NOT_FOUND' && code !== 'MODULE_NOT_FOUND';
 
-/**
- * Resolves a module specifier with TypeScript extensions, trying multiple candidates.
+/** Resolves a module specifier with TypeScript extensions, trying multiple candidates.
  * @param url The module specifier to resolve.
  * @param context The resolve hook context.
  * @param nextResolve The next resolve function in the hook chain.
  * @param throwError Whether to throw an error if no candidates are available.
  * @returns The resolved module path or undefined if no candidates are found.
  */
-const resolveExtensionsSync = (url: string, context: ResolveHookContext, nextResolve: NextResolveSync, throwError = false): ReturnType<NextResolveSync> | undefined => {
+const resolveExtensionsSync = (url: string, context: ResolveHookContext, nextResolve: NextResolveSync, throwError = false): ResolveFnOutput | undefined => {
 	const tryPaths = mapExtensions(url);
 
 	if (tryPaths.length === 0) { return undefined }
@@ -108,8 +113,7 @@ const resolveExtensionsSync = (url: string, context: ResolveHookContext, nextRes
 	return undefined;
 };
 
-/**
- * Resolves a module specifier with TypeScript extensions, throwing an error if no candidates are available.
+/** Resolves a module specifier with TypeScript extensions, throwing an error if no candidates are available.
  * @param url The module specifier to resolve.
  * @param context The resolve hook context.
  * @param nextResolve The next resolve function in the hook chain.
@@ -123,8 +127,7 @@ const resolveExtensionsOrThrowSync = (url: string, context: ResolveHookContext, 
 	return resolved;
 };
 
-/**
- * Only prioritize TypeScript extensions for file paths (no dependencies)
+/** Only prioritize TypeScript extensions for file paths (no dependencies)
  * TS aliases are pre-resolved so they're file paths
  *
  * If `allowJs` is set in `tsconfig.json`, then we'll apply the same resolution logic
@@ -141,6 +144,13 @@ const shouldTryTsExtensions = (specifier: string, context: ResolveHookContext, h
 	return ((specifier.startsWith(fileUrlPrefix) || isRelativePath(specifier)) && (context.parentURL !== undefined && tsExtensionsPattern.test(context.parentURL) || (ensureParsedTsconfig(hookData)?.compilerOptions.allowJs ?? false)));
 };
 
+/** Resolves a module specifier with TypeScript extensions as the base resolution.
+ * @param specifier The module specifier to resolve.
+ * @param context The resolve hook context.
+ * @param nextResolve The next resolve function in the hook chain.
+ * @param hookData Additional data for the resolve hook.
+ * @returns The resolved module path or undefined if not found.
+ */
 const resolveBaseSync = (specifier: string, context: ResolveHookContext, nextResolve: NextResolveSync, hookData: HookData) => {
 	if (shouldTryTsExtensions(specifier, context, hookData)) {
 		const resolved = resolveExtensionsSync(specifier, context, nextResolve);
@@ -148,9 +158,7 @@ const resolveBaseSync = (specifier: string, context: ResolveHookContext, nextRes
 		if (resolved) { return resolved }
 	}
 
-	try {
-		return nextResolve(specifier, context);
-	} catch (error) {
+	try { return nextResolve(specifier, context) } catch (error) {
 		if (Error.isError(error) && !isModuleFound(getErrorCode(error))) {
 			// Resolving .js -> .ts in exports/imports map
 			const errorPath = getMissingPathFromNotFound(error);
@@ -166,15 +174,13 @@ const resolveBaseSync = (specifier: string, context: ResolveHookContext, nextRes
 	}
 };
 
-/**
- * Normalizes a directory specifier by ensuring it ends with a slash if necessary.
+/** Normalizes a directory specifier by ensuring it ends with a slash if necessary.
  * @param specifier The module specifier to normalize.
  * @returns The normalized directory specifier.
  */
 const normalizeDirectorySpecifier = (specifier: string) => ((specifier === '.' || specifier === '..' || specifier.endsWith('/..')) ? `${specifier}/` : specifier);
 
-/**
- * Resolves a directory specifier synchronously.
+/** Resolves a directory specifier synchronously.
  * @param specifier The module specifier to resolve.
  * @param context The resolve hook context.
  * @param nextResolve The next resolve function in the hook chain.
@@ -186,9 +192,7 @@ const resolveDirectorySync = (specifier: string, context: ResolveHookContext, ne
 
 	if (isDirectoryPattern.test(specifier)) {
 		// A bare specifier with a trailing slash (e.g. `process/`) is a package, not a relative directory
-		if (!isFilePath(specifier) && !specifier.startsWith(fileUrlPrefix)) {
-			return resolveBaseSync(specifier, context, nextResolve, hookData);
-		}
+		if (!isFilePath(specifier) && !specifier.startsWith(fileUrlPrefix)) { return resolveBaseSync(specifier, context, nextResolve, hookData) }
 
 		const urlParsed = new URL(specifier, context.parentURL);
 
@@ -198,21 +202,20 @@ const resolveDirectorySync = (specifier: string, context: ResolveHookContext, ne
 		return resolveExtensionsOrThrowSync(urlParsed.toString(), context, nextResolve);
 	}
 
-	try {
-		return resolveBaseSync(specifier, context, nextResolve, hookData);
-	} catch (error) {
+	try { return resolveBaseSync(specifier, context, nextResolve, hookData) } catch (error) {
 		if (Error.isError(error) && getErrorCode(error) === 'ERR_UNSUPPORTED_DIR_IMPORT') {
 			const errorPath = getMissingPathFromNotFound(error);
-			if (errorPath) {
-				try {
-					return resolveExtensionsOrThrowSync(`${errorPath}/index`, context, nextResolve);
-				} catch (indexError) {
+
+			if (errorPath !== undefined) {
+				try { return resolveExtensionsOrThrowSync(`${errorPath}/index`, context, nextResolve) } catch (indexError) {
 					if (!Error.isError(indexError)) { throw indexError }
 
-					const { message } = indexError;
+					const message = indexError.message;
 					// eslint-disable-next-line quotes
 					indexError.message = indexError.message.replace(`${'/index'.replace('/', sep)}'`, "'");
+
 					if (typeof indexError.stack === 'string') { indexError.stack = indexError.stack.replace(message, indexError.message) }
+
 					throw indexError;
 				}
 			}
@@ -222,8 +225,7 @@ const resolveDirectorySync = (specifier: string, context: ResolveHookContext, ne
 	}
 };
 
-/**
- * Resolves TypeScript paths synchronously.
+/** Resolves TypeScript paths synchronously.
  * @param specifier The module specifier to resolve.
  * @param context The resolve hook context.
  * @param nextResolve The next resolve function in the hook chain.
@@ -234,11 +236,9 @@ const resolveTsPathsSync = (specifier: string, context: ResolveHookContext, next
 	// Bare specifier or TS path alias (e.g. `ns:foo`) && TS path alias
 	if (isTsconfigPathAliasSpecifier(specifier) && !context.parentURL?.includes('/node_modules/')) {
 		const parsedTsconfig = ensureParsedTsconfig(hookData);
-		if (parsedTsconfig) {
+		if (parsedTsconfig !== undefined) {
 			for (const possiblePath of resolveTsconfigPaths(parsedTsconfig, specifier)) {
-				try {
-					return resolveDirectorySync(pathToFileURL(possiblePath).toString(), context, nextResolve, hookData);
-				} catch { /* ignore */ }
+				try { return resolveDirectorySync(pathToFileURL(possiblePath).toString(), context, nextResolve, hookData) } catch { /* ignore */ }
 			}
 		}
 	}
@@ -246,8 +246,7 @@ const resolveTsPathsSync = (specifier: string, context: ResolveHookContext, next
 	return resolveDirectorySync(specifier, context, nextResolve, hookData);
 };
 
-/**
- * Adds a query string to a URL.
+/** Adds a query string to a URL.
  * @param url The URL to which the query string should be added.
  * @param query The query string to add.
  * @returns The URL with the added query string.
@@ -259,15 +258,14 @@ const addQuery = (url: string, query: string) => {
 	return parsed.href;
 };
 
-/**
- * Splits a request specifier into its main part, query, and fragment.
+/** Splits a request specifier into its main part, query, and fragment.
  * @param specifier The module specifier to split.
  * @returns A tuple containing the main part, query, and fragment of the specifier.
  */
-const splitRequestSpecifier = (specifier: string): readonly [string, string | undefined, string | undefined] => {
+const splitRequestSpecifier = (specifier: string): RequestSpecifierComponents => {
 	const queryIndex = specifier.indexOf('?');
 	const hashIndex = specifier.indexOf('#', specifier.startsWith('#') ? 1 : 0);
-	const splitSpecifier: [string, string | undefined, string | undefined] = [ '', undefined, hashIndex === -1 ? undefined : specifier.slice(hashIndex) ];
+	const splitSpecifier: RequestSpecifierComponents = [ '', undefined, hashIndex === -1 ? undefined : specifier.slice(hashIndex) ];
 
 	if (queryIndex === -1 || (hashIndex !== -1 && hashIndex < queryIndex)) {
 		splitSpecifier[0] = hashIndex === -1 ? specifier : specifier.slice(0, hashIndex);
@@ -279,14 +277,13 @@ const splitRequestSpecifier = (specifier: string): readonly [string, string | un
 	return splitSpecifier;
 };
 
-/**
- * Gets the request context for a module specifier.
+/** Gets the request context for a module specifier.
  * @param specifier The module specifier.
  * @param context The resolve hook context.
  * @param hookData The hook data containing the namespace.
  * @returns The request context including the specifier, request namespace, and parent URL.
  */
-const getRequestContext = (specifier: string, context: ResolveHookContext, { namespace }: HookData) => {
+const getRequestContext = (specifier: string, context: ResolveHookContext, { namespace }: HookData): RequestContext | undefined => {
 	// Inherit namespace from parent
 	let requestNamespace = getNamespace(specifier) ?? (context.parentURL && getNamespace(context.parentURL));
 	let parentURL = context.parentURL;
@@ -306,7 +303,14 @@ const getRequestContext = (specifier: string, context: ResolveHookContext, { nam
 	return { specifier, requestNamespace, parentURL };
 };
 
-const finalizeResolved = (resolved: ReturnType<ResolveHookSync>, query: string | undefined, requestNamespace: string | undefined, fragment: string | undefined) => {
+/** Finalizes a resolved module by adding query, fragment, and namespace information.
+ * @param resolved The resolved module.
+ * @param query The query string to add.
+ * @param requestNamespace The request namespace to inherit.
+ * @param fragment The fragment to add.
+ * @returns The finalized resolved module.
+ */
+const finalizeResolved = (resolved: ResolveFnOutput, query: string | undefined, requestNamespace: string | undefined, fragment: string | undefined) => {
 	if (resolved.format === 'builtin' || resolved.url.startsWith('node:') || resolved.url.startsWith('data:')) { return resolved }
 
 	if (query) { resolved.url = addQuery(resolved.url, query) }
@@ -318,28 +322,22 @@ const finalizeResolved = (resolved: ReturnType<ResolveHookSync>, query: string |
 	}
 
 	// Inherit namespace
-	if (requestNamespace && getNamespace(resolved.url) === undefined) {
-		resolved.url = addQuery(resolved.url, `${namespaceQuery}${encodeURIComponent(requestNamespace)}`);
-	}
+	if (requestNamespace && getNamespace(resolved.url) === undefined) { resolved.url = addQuery(resolved.url, `${namespaceQuery}${encodeURIComponent(requestNamespace)}`) }
 
 	return resolved;
 };
 
-/**
- * Determines if a resolved module should be finalized directly.
+/** Determines if a resolved module should be finalized directly.
  * @param resolved The resolved module.
  * @returns The potentially modified resolved module.
  */
 const shouldFinalizeDirectResolve = (resolved: ReturnType<ResolveHookSync>) => {
-	if ((!resolved.format || resolved.format === 'module-typescript') && resolved.url.startsWith(fileUrlPrefix)) {
-		resolved.format = getFormatFromFileUrl(resolved.url);
-	}
+	if ((!resolved.format || resolved.format === 'module-typescript') && resolved.url.startsWith(fileUrlPrefix)) { resolved.format = getFormatFromFileUrl(resolved.url) }
 
 	return resolved;
 };
 
-/**
- * Checks if a module specifier is valid for direct resolution.
+/** Checks if a module specifier is valid for direct resolution.
  * @param specifier The module specifier.
  * @param hookData The hook data containing the namespace.
  * @returns True if the specifier is valid for direct resolution, false otherwise.
@@ -348,8 +346,7 @@ const isValidDirectSpecifier = (specifier: string, hookData: HookData) => {
 	return !hookData.namespace && !specifier.startsWith(tsnodeProtocol) && !specifier.includes(namespaceQuery) && !specifier.includes('?') && !isDirectoryPattern.test(specifier) && (specifier.startsWith(fileUrlPrefix) || isRelativePath(specifier) || isFilePath(specifier));
 };
 
-/**
- * Checks if a module specifier can be directly resolved as a runtime file.
+/** Checks if a module specifier can be directly resolved as a runtime file.
  * @param specifier The module specifier.
  * @param context The resolve hook context.
  * @param hookData The hook data containing the namespace.
@@ -359,8 +356,7 @@ const canTryDirectRuntimeResolve = (specifier: string, context: ResolveHookConte
 	return isValidDirectSpecifier(specifier, hookData) && explicitRuntimeFilePattern.test(specifier) && !tsExtensionsPattern.test(context.parentURL ?? '');
 };
 
-/**
- * Creates a resolve hook without a namespace.
+/** Creates a resolve hook without a namespace.
  * @param hookData The hook data containing the namespace.
  * @returns A resolve hook function.
  */
@@ -372,9 +368,7 @@ const createResolveWithoutNamespace = (hookData: HookData): ResolveHookSync => (
 	if (isValidDirectSpecifier(specifier, hookData) && tsExtensionsPattern.test(specifier)) { return shouldFinalizeDirectResolve(nextResolve(specifier, context)) }
 
 	if (canTryDirectRuntimeResolve(specifier, context, hookData)) {
-		try {
-			return shouldFinalizeDirectResolve(nextResolve(specifier, context));
-		} catch (error) {
+		try { return shouldFinalizeDirectResolve(nextResolve(specifier, context)) } catch (error) {
 			if (isModuleFound(getErrorCode(error))) { throw error }
 		}
 	}
@@ -384,45 +378,43 @@ const createResolveWithoutNamespace = (hookData: HookData): ResolveHookSync => (
 	return resolved.format === 'builtin' ? resolved : shouldFinalizeDirectResolve(resolved);
 });
 
-/**
- * Creates a resolve hook with a namespace.
+/** Creates a resolve hook with a namespace.
  * @param hookData The hook data containing the namespace.
  * @returns A resolve hook function.
  */
 const createResolveWithNamespace = (hookData: HookData): ResolveHookSync => ((specifier, context, nextResolve) => {
 	if (!hookData.active || specifier.startsWith('node:')) { return nextResolve(specifier, context) }
 
-	const request = getRequestContext(specifier, context, hookData);
+	const requestContext = getRequestContext(specifier, context, hookData);
 
-	if (!request) { return nextResolve(specifier, context) }
+	if (!requestContext) { return nextResolve(specifier, context) }
 
-	const resolvedContext = request.parentURL && request.parentURL !== context.parentURL ? { ...context, parentURL: request.parentURL } : context;
+	const resolvedContext = requestContext.parentURL && requestContext.parentURL !== context.parentURL ? { ...context, parentURL: requestContext.parentURL } : context;
 
-	if (isBuiltin(request.specifier) || request.specifier.startsWith('data:')) { return nextResolve(request.specifier, resolvedContext) }
+	if (isBuiltin(requestContext.specifier) || requestContext.specifier.startsWith('data:')) { return nextResolve(requestContext.specifier, resolvedContext) }
 
-	const [ cleanSpecifier, query, fragment ] = splitRequestSpecifier(request.specifier);
+	const [ cleanSpecifier, query, fragment ] = splitRequestSpecifier(requestContext.specifier);
 	const resolved = resolveTsPathsSync(cleanSpecifier, resolvedContext, nextResolve, hookData);
 
 	if (resolved.format === 'builtin') { return resolved }
 
 	shouldFinalizeDirectResolve(resolved);
 
-	return finalizeResolved(resolved, query, request.requestNamespace, fragment);
+	return finalizeResolved(resolved, query, requestContext.requestNamespace, fragment);
 });
 
-/**
- * Creates a resolve hook based on the provided hook data.
+/** Creates a resolve hook based on the provided hook data.
  * @param hookData The hook data containing the namespace.
  * @returns A resolve hook function.
  */
 export const createResolveSync = (hookData: HookData): ResolveHookSync => {
 	const resolve = (hookData.namespace ? createResolveWithNamespace(hookData) : createResolveWithoutNamespace(hookData));
 
-	if (!debugEnabled) { return resolve }
-
-	return (specifier, context, nextResolve) => {
+	return !debugEnabled ? resolve : (specifier, context, nextResolve) => {
 		log(2, 'resolveSync', {specifier, context });
+
 		const result = resolve(specifier, context, nextResolve);
+
 		log(1, 'resolvedSync', { specifier, context, result });
 
 		return result;

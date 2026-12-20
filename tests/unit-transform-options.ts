@@ -19,9 +19,10 @@ describe('transform options', () => {
 	});
 
 	describe('baseConfig', () => {
-		test('targets the running Node version with the default loader', () => {
+		test('targets the running Node version with the default loader and native source phase imports', () => {
 			expect(baseConfig).toEqual({
 				target: `node${process.versions.node}`,
+				supported: { 'import-source': true },
 				loader: 'default',
 			});
 		});

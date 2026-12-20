@@ -26,6 +26,26 @@ describe('hook load', () => {
 		expect(imported.marked).toBe(true);
 	});
 
+	test('preserves native source positions for JSDoc, scoped imports and strings in classes', () => {
+		const load = createLoadSync(createData({ tsconfig: false }));
+		const source = `/** @internal */\nimport '@scope/pkg';\nexport class C { address: string = "a@b"; } // @note`;
+		const result = load('file:///project/comments.ts', {} as never, () => ({ format: 'module', source }));
+
+		expect(result.source).toBe(source.replace(': string', '        '));
+	});
+
+	test('does not hide decorators after comments, regular expressions or inside template substitutions', async () => {
+		const load = createLoadSync(createData({ tsconfig: false }));
+		const source = [
+			'/** @internal */ function mark(value) { value.marked = true; }',
+			'const quote = /"/;',
+			'export const marked = `${(() => { @mark class C {} return C.marked; })()}`;',
+		].join('\n');
+		const result = load('file:///project/nested.ts', {} as never, () => ({ format: 'module', source }));
+
+		expect((await importFromSource(result.source as string)).marked).toBe('true');
+	});
+
 	test('uses native stripping for erasable TypeScript syntax', async () => {
 		const load = createLoadSync(createData({ tsconfig: false }));
 		const result = load(

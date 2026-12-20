@@ -1,10 +1,12 @@
-import path from 'node:path';
+import { extname } from 'node:path';
 import { Json } from '../json';
 import type { SourceMap, Transformed } from '../../types';
 import type { TransformOptions, TransformResult } from 'esbuild';
 
 export const baseConfig = Object.freeze({
 	target: `node${process.versions.node}`,
+	// esbuild's compat table lacks source phase imports for Node, but every supported Node (>=24.11.1) handles them natively
+	supported: { 'import-source': true },
 	// "default" tells esbuild to infer loader from file name
 	// https://github.com/evanw/esbuild/blob/4a07b17adad23e40cbca7d2f8931e8fb81b47c33/internal/bundler/bundler.go#L158
 	loader: 'default'
@@ -50,29 +52,43 @@ export const cacheConfig = {
 	keepNames: true
 } satisfies TransformOptions;
 
+/** Extracts the pathname from a URL-like string, removing any query parameters.
+ * @param value The URL-like string.
+ * @returns The pathname without query parameters.
+ */
 const getPathname = (value: string) => {
 	const queryIndex = value.indexOf('?');
 
 	return queryIndex === -1 ? value : value.slice(0, queryIndex);
 };
 
+/** Patches the `sourcefile` option in the transform options to ensure it has an extension.
+ * @param options The transform options.
+ * @returns The original `sourcefile` value before patching.
+ */
 export const patchSourcefileOption = (options: TransformOptions) => {
 	const originalSourcefile = options.sourcefile;
 
-	if (originalSourcefile && path.extname(getPathname(originalSourcefile)).length === 0) {
-		// esbuild errors to detect loader when a file doesn't have an extension
-		options.sourcefile += '.js';
-	}
+	// esbuild errors to detect loader when a file doesn't have an extension
+	if (originalSourcefile && extname(getPathname(originalSourcefile)).length === 0) { options.sourcefile += '.js' }
 
 	return originalSourcefile;
 };
 
+/** Patches the transform result to replace the sourcefile with the original sourcefile if it was modified.
+ * @param result The transform result from esbuild.
+ * @param sourcefile The potentially patched sourcefile.
+ * @param originalSourcefile The original sourcefile before patching.
+ * @returns The transformed result with the source map updated.
+ */
 export const patchTransformResult = (result: TransformResult, sourcefile: string | undefined, originalSourcefile: string | undefined): Transformed => {
 	let sourceMap: SourceMap | undefined;
+
 	if (result.map) {
 		if (sourcefile !== originalSourcefile) {
 			const serializedSourcefile = Json.serialize(sourcefile);
 			const serializedOriginalSourcefile = Json.serialize(originalSourcefile);
+
 			if (serializedSourcefile !== undefined && serializedOriginalSourcefile !== undefined) {
 				result.map = result.map.replace(serializedSourcefile, serializedOriginalSourcefile);
 			}
@@ -85,6 +101,10 @@ export const patchTransformResult = (result: TransformResult, sourcefile: string
 	return { code: result.code, map: sourceMap };
 };
 
+/** Patches the transform options to ensure the sourcefile has an extension and returns a function to patch the transform result.
+ * @param options The transform options.
+ * @returns A function that patches the transform result with the original sourcefile.
+ */
 export const patchOptions = (options: TransformOptions) => {
 	const originalSourcefile = patchSourcefileOption(options);
 

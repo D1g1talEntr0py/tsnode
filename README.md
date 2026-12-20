@@ -622,7 +622,9 @@ References:
 
 This fork is optimized for fast ESM execution.
 
-Entrypoints enable Node's V8 compile cache early unless `NODE_DISABLE_COMPILE_CACHE=1`. This is separate from the transform cache. Transform keys use SHA-256 over source, transform options, and tool/runtime version salts. In-memory results and pending disk payloads are each capped at 64 entries / 8 MiB; disk publication is best-effort and atomic via temporary files and rename, with up to 2000 writes per process. Cache failures fall back to transformation instead of failing execution.
+Entrypoints enable Node's V8 compile cache early unless `NODE_DISABLE_COMPILE_CACHE=1`. This is separate from the transform cache. Cache hits require an exact source and version match, plus the file and effective compiler options for esbuild. Common constructor parameter properties go straight to esbuild. When native stripping reports unsupported syntax, the runner remembers that decision for the same source and Node version, not a compiler-independent output. Syntax errors still propagate.
+
+In-memory results and pending disk payloads are each capped at 64 entries / 8 MiB; disk publication is best-effort and atomic via temporary files and rename, with up to 2000 writes per process. Cache failures fall back to transformation instead of failing execution. Expiration checks inspect at most 128 entries per process and save progress only after the batch finishes. The next run retries interrupted batches. A completed sweep pauses checks for a day.
 
 Practical guidance:
 
@@ -738,8 +740,10 @@ TypeScript runtime details:
 
 - no local `typescript` package is required at runtime
 - native strip mode preserves locations; esbuild handles non-erasable syntax and other required transforms
+- TypeScript 7.1 source phase imports (`import source` and `import.source()`) pass through to Node on both paths
+- TypeScript 7.1 ambient module declarations with import attributes (`declare module "*" with { type: "text" }`) belong in `.d.ts` files; neither Node's stripper nor esbuild can parse them in executed `.ts` files
 - the exact minimum runtime is Node 24.11.1; current compatibility also targets Node 26.10
-- contributors to this repository use TypeScript 6.x for type-checking
+- contributors to this repository use TypeScript 7.1 for type-checking; TypeScript 6 is kept only for typescript-eslint and tsconfig-parser comparison tests
 
 ## Contributing and releases
 
