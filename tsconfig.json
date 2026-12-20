@@ -15,7 +15,7 @@
 		"noUncheckedIndexedAccess": true,
 		"exactOptionalPropertyTypes": true,
 		"rootDir": "./src",
-		"lib": [ "esnext" ],
+		"lib": [ "ESNext" ],
 		"types": [ "node" ],
 		"module": "preserve",
 		"paths": { "src/*": [ "./src/*" ] }

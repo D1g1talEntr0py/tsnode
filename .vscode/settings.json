@@ -3,5 +3,5 @@
   // TypeScript 7 > Experimental: Use Tsgo
   "js/ts.experimental.useTsgo": true,
   // Optional: use a local TypeScript package directory.
-  "js/ts.tsdk.path": "./node_modules/typescript"
+  "js/ts.tsdk.path": "node_modules/typescript"
 }

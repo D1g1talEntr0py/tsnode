@@ -1,3 +1,4 @@
+import './scripts/eslint-typescript6.ts';
 import eslint from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import jsdoc from 'eslint-plugin-jsdoc';
@@ -14,12 +15,11 @@ export default defineConfig({ ignores: [ 'node_modules/**', 'tests/**', 'dist/**
 	languageOptions: {
 		parser: tslint.parser,
 		parserOptions: {
+			projectService: true,
 			ecmaFeatures: {	impliedStrict: true	},
 			tsconfigRootDir: import.meta.dirname,
-			projectService: {
-				allowDefaultProject: [ 'scripts/build/*.ts' ],
-				defaultProject: 'tsconfig.validation.json'
-			}
+			allowAutomaticSingleRunInference: true,
+			warnOnUnsupportedTypeScriptVersion: false
 		}
 	},
 	settings: {
@@ -46,6 +46,9 @@ export default defineConfig({ ignores: [ 'node_modules/**', 'tests/**', 'dist/**
 				}
 			}
 		],
+		'jsdoc/multiline-blocks': ['error', {
+      noZeroLineText: false // Allows text right after /**
+    }],
 		'comma-dangle': ['error', 'never'],
 		indent:  ['error', 'tab', { SwitchCase: 1 } ],
 		'linebreak-style': ['error', 'unix'],
@@ -69,4 +72,7 @@ export default defineConfig({ ignores: [ 'node_modules/**', 'tests/**', 'dist/**
 			ignoreRestSiblings: true
 		}]
 	}
+}, {
+    ...tslint.configs.disableTypeChecked,
+    files: ['scripts/**/*.ts']
 });

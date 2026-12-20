@@ -658,7 +658,8 @@ describe.each(typescriptVersions)('parses tsconfig (TypeScript %i)', (version) =
 			expect(parsedTsconfig).toStrictEqual(expectedTsconfig);
 		});
 
-		test('normalizes importsNotUsedAsValues to lowercase', async () => {
+		// TS7 removed importsNotUsedAsValues; see 'options removed in TypeScript 7'
+		test.runIf(version === 6)('normalizes importsNotUsedAsValues to lowercase', async () => {
 			await using fixture = await createFixture({
 				'file.ts': '',
 				'tsconfig.json': createTsconfigJson({
@@ -720,6 +721,7 @@ describe.each(typescriptVersions)('parses tsconfig (TypeScript %i)', (version) =
 			strict: true
 		};
 
+		// TS 7.1 --showConfig rejects removed options instead of dropping them, so there is no tsc output to compare with
 		test.runIf(version === 7)('are dropped', async () => {
 			await using fixture = await createFixture({
 				'file.ts': '',
@@ -727,10 +729,9 @@ describe.each(typescriptVersions)('parses tsconfig (TypeScript %i)', (version) =
 			});
 
 			const parsedTsconfig = parseTsconfig(fixture.getPath('tsconfig.json'), { typeScriptVersion: version });
-			const expectedTsconfig = await getTscTsconfig(fixture.path, undefined, version);
-			delete expectedTsconfig.files;
+			await expect(getTscTsconfig(fixture.path, undefined, version)).rejects.toMatchObject({ stdout: expect.stringContaining('error TS5023') });
 
-			expect(parsedTsconfig).toStrictEqual(expectedTsconfig);
+			expect(parsedTsconfig).toStrictEqual({ compilerOptions: { strict: true } });
 		});
 
 		// TS6 --showConfig also adds implied options, which parseTsconfig does not

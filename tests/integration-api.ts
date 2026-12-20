@@ -48,7 +48,7 @@ describe('API integration', () => {
 
 	test('built declarations expose OnImport through root and API package exports', async () => {
 		await execFileAsync(process.execPath, ['scripts/build/build-types.ts'], { cwd: projectRoot, env: childEnvironment() });
-		const ts = await import('typescript');
+		const [{ createFileSystemLayer }, { API, ModuleKind, ScriptTarget, formatDiagnostics }] = await Promise.all([import('typescript/fs'), import('typescript/sync')]);
 		const filename = path.join(projectRoot, 'on-import-consumer.mts');
 		const source = `
 			import type { OnImport as RootOnImport } from '@d1g1tal/tsnode';
@@ -61,17 +61,14 @@ describe('API integration', () => {
 			const invalid: OnImport = (url: number): void => { void url; };
 			void registration; void options; void invalid;
 		`;
-		const options = { noEmit: true, strict: true, module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ESNext };
-		const host = ts.createCompilerHost(options);
-		const originalGetSourceFile = host.getSourceFile.bind(host);
-		host.getSourceFile = (file, languageVersion, onError, shouldCreateNewSourceFile) => file === filename ? ts.createSourceFile(file, source, languageVersion, true) : originalGetSourceFile(file, languageVersion, onError, shouldCreateNewSourceFile);
-		const program = ts.createProgram([filename], options, host);
-		const diagnostics = ts.getPreEmitDiagnostics(program);
-		expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
-			getCanonicalFileName: file => file,
-			getCurrentDirectory: () => projectRoot,
-			getNewLine: () => '\n',
-		})).toBe('');
+		using api = new API({ cwd: projectRoot });
+		using snapshot = api.createSnapshot({
+			fileSystem: createFileSystemLayer([[filename, source]]),
+			createPrograms: [{ rootFiles: [filename], compilerOptions: { noEmit: true, strict: true, module: ModuleKind.NodeNext, target: ScriptTarget.ESNext } }]
+		});
+		using program = snapshot.operation.createdPrograms[0];
+		const diagnostics = [...program.getProgramDiagnostics(), ...program.getGlobalDiagnostics(), ...program.getSyntacticDiagnostics(), ...program.getSemanticDiagnostics()];
+		expect(formatDiagnostics(diagnostics, api)).toBe('');
 	});
 
 	test.each(['unscoped', 'public', 'shared'] as const)('%s using registrations keep delayed imports alive only within their block', async (kind) => {

@@ -14,8 +14,8 @@ const execFileAsync = promisify(execFile);
 export const runNode = (args: string[], cwd: string) => execFileAsync(process.execPath, args, { cwd, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
 
 const tscPaths: Record<TypeScriptVersion, string> = {
-	6: fileURLToPath(new URL('./tsc.js', import.meta.resolve('typescript'))),
-	7: path.join(path.dirname(fileURLToPath(import.meta.resolve('@typescript/native/package.json'))), 'bin/tsc')
+	6: fileURLToPath(new URL('./tsc.js', import.meta.resolve('typescript6'))),
+	7: path.join(path.dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc')
 };
 
 export const getTscTsconfig = async (cwd: string, tsconfigPath?: string, version: TypeScriptVersion = 6): Promise<TypeScriptConfig> => {
