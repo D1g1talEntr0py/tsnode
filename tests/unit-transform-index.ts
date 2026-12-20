@@ -84,13 +84,16 @@ describe('transform index', () => {
 	});
 
 	test('avoids repeated native failures across processes without reusing stale fallback output', async () => {
-		await using fixture = await createFixture();
+		await using fixture = await createFixture({ 'package.json': JSON.stringify({ type: 'module' }) });
 		for (const expected of [1, 0]) {
 			const result = spawnSync(process.execPath, [
 				'--import', new URL('./utils/source-resolve-hook.ts', import.meta.url).href,
 				'--input-type=module', '--eval', `
 					import assert from 'node:assert/strict';
+					import { writeFile } from 'node:fs/promises';
 					import module, { syncBuiltinESMExports } from 'node:module';
+					import { join } from 'node:path';
+					import { pathToFileURL } from 'node:url';
 					import { createLoadSync } from ${JSON.stringify(new URL('../src/hook/load.ts', import.meta.url).href)};
 					import { createData } from ${JSON.stringify(new URL('../src/hook/initialize.ts', import.meta.url).href)};
 					const strip = module.stripTypeScriptTypes;
@@ -98,10 +101,13 @@ describe('transform index', () => {
 					module.stripTypeScriptTypes = (...args) => { calls++; return strip(...args); };
 					syncBuiltinESMExports();
 					const load = createLoadSync(createData({ tsconfig: false }));
-					for (const modifier of ['public', '/* comment */ readonly']) {
+					for (const [index, modifier] of ['public', '/* comment */ readonly'].entries()) {
 						const source = 'class C { constructor(' + modifier + ' n: number) {} } export const n = new C(7).n;';
 						const result = load('file:///project/params.ts', {}, () => ({ format: 'module', source }));
-						assert.equal((await import('data:text/javascript,' + encodeURIComponent(result.source))).n, 7);
+						// File URLs keep inline source maps compatible with c8.
+						const outputPath = join(${JSON.stringify(fixture.path)}, 'transformed-${expected}-' + index + '.js');
+						await writeFile(outputPath, result.source);
+						assert.equal((await import(pathToFileURL(outputPath).href)).n, 7);
 					}
 					assert.equal(calls, ${expected});
 				`,
