@@ -1,7 +1,7 @@
 {
 	"name": "@d1g1tal/tsnode",
 	"author": "D1g1talEntr0py",
-	"version": "1.5.1",
+	"version": "1.5.2",
 	"license": "MIT",
 	"description": "ESM-only Node.js TypeScript runner — run .ts files directly with `tsnode foo.ts`. CommonJS support removed.",
 	"homepage": "https://github.com/D1g1talEntr0py/tsnode#readme",

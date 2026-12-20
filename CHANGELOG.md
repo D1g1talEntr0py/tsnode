@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2](https://github.com/D1g1talEntr0py/tsnode/compare/v1.5.1...v1.5.2) - 2026-12-20
+
+
+
+
+### Bug Fixes
+* **loader:** preserve native stripping and transform decisions ([3ee2d23](https://github.com/D1g1talEntr0py/tsnode/commit/3ee2d2314ba82840f6720dfa4f8ab090e489e26e))
+
+### Bug Fixes
+* **ci:** keep generated source maps compatible with c8 ([6ab01a4](https://github.com/D1g1talEntr0py/tsnode/commit/6ab01a49a7ade9829dd5662f002634a5089b4825))
+
+
+
+
+
+
+### Chores
+* **tooling:** upgrade TypeScript and validation tooling ([ab49a3e](https://github.com/D1g1talEntr0py/tsnode/commit/ab49a3ea7e20c3d9e522b15c2b0499de8d726621))
+
+
+### Code Refactoring
+* **tsconfig:** streamline parser and path resolution ([ee36af5](https://github.com/D1g1talEntr0py/tsnode/commit/ee36af5739726369736f43d173395e7a5cb8f6df))
+
+
+### Tests
+* **benchmarks:** add transform and cache scenarios ([2c643df](https://github.com/D1g1talEntr0py/tsnode/commit/2c643df42bfc59622c3fb13590c8455111800c15))
+
+
+
+
+
 ## [1.5.1](https://github.com/D1g1talEntr0py/tsnode/compare/v1.5.0...v1.5.1) - 2026-10-24
 
 
@@ -35,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chores
 * **deps:** upgrade runtime and tooling dependencies ([0c55246](https://github.com/D1g1talEntr0py/tsnode/commit/0c552462c073956e90f89dab4a2eac87dfe7fd29))
+
+### Chores
+* **release:** 1.5.1 [skip ci] ([b2ab653](https://github.com/D1g1talEntr0py/tsnode/commit/b2ab653a29137e4a23cd586c7eeefaf60f93dfe4))
 
 
 
